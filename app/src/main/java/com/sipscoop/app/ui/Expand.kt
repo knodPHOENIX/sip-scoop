@@ -59,18 +59,18 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import com.sipscoop.app.data.AppState
-import com.sipscoop.app.data.stepsKm
+import com.sipscoop.app.data.kmOf
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlin.math.roundToInt
 
-/** What a tracker page can be asked to open from the chip menu. */
-enum class EditAction { GOAL, TODAY, AMOUNTS }
+/** What a page can be asked to open: from the rings' centre, or by holding a number. */
+enum class EditAction { GOAL, TODAY, AMOUNTS, WIDGETS }
 
-/** The chip menu under the rings asks a tracker page to open one of its edits. */
+/** Asks a page to open one of its edits. */
 object TrackerEdits {
-    val request = mutableStateOf<Pair<Kind, EditAction>?>(null)
+    val request = mutableStateOf<Pair<Track, EditAction>?>(null)
 }
 
 /** Which chart is open in full, and where its card was (it grows from there). */
@@ -165,10 +165,10 @@ private fun lerpColor(a: Color, b: Color, f: Float) = androidx.compose.ui.graphi
 
 // ---------------------------------------------------------------- chip menu
 
-/** Holding the water or protein chip: it grows into that tracker's edit menu. */
+/** Holding the water or protein number: it grows into that tracker's edit menu. */
 @Composable
 fun ChipEditMenu(state: AppState, index: Int, origin: Rect, onClosed: () -> Unit) {
-    val kind = if (index == 1) Kind.WATER else Kind.PROTEIN
+    val kind = if (index == 1) Track.WATER else Track.PROTEIN
     val accent = if (index == 1) WaterAccent else ProteinAccent
     val color = if (index == 1) C.Blue else C.Orange
     val value = if (index == 1) "${fmt(state.waterTotal)} ml" else "${state.proteinTotal} g"
@@ -176,7 +176,7 @@ fun ChipEditMenu(state: AppState, index: Int, origin: Rect, onClosed: () -> Unit
     val density = LocalDensity.current
     val chipHeight = with(density) { origin.height.toDp() }
     GrowOverlay(
-        origin = origin, fullScreen = false, height = chipHeight + 196.dp,
+        origin = origin, fullScreen = false, height = chipHeight + (if (index == 1) 196.dp else 252.dp),
         fromRadius = chipHeight / 2, toRadius = 24.dp, tint = color, onClosed = onClosed
     ) { t, close ->
         val rows = ((t - 0.45f) / 0.55f).coerceIn(0f, 1f)
@@ -204,12 +204,12 @@ fun ChipEditMenu(state: AppState, index: Int, origin: Rect, onClosed: () -> Unit
                     TrackerEdits.request.value = kind to EditAction.TODAY
                     close()
                 }
-                MenuRow(
-                    "Edit amounts",
-                    if (index == 1) "Change the quick add buttons" else "Change the quick add amounts",
-                    accent
-                ) {
+                if (index != 1) MenuRow("Quick foods", "Change names and grams", accent) {
                     TrackerEdits.request.value = kind to EditAction.AMOUNTS
+                    close()
+                }
+                MenuRow("Widget buttons", "What the home-screen widget adds", accent) {
+                    TrackerEdits.request.value = kind to EditAction.WIDGETS
                     close()
                 }
             }
@@ -342,7 +342,7 @@ private fun ChartDetailContent(state: AppState, track: Track, color: Color, clos
                     Text(if (p.date == today) "Today" else p.date.format(dayFmt), style = T.body(12, C.Muted))
                     Text(if (p.known) valueText(track, p.value) else "No data", style = T.bold(16, if (p.known) color else C.Muted))
                 }
-                Text(dayNote(track, p), style = T.body(12, C.Muted), textAlign = TextAlign.End)
+                Text(dayNote(state, track, p), style = T.body(12, C.Muted), textAlign = TextAlign.End)
             }
             val goalLine = state.goalOf(track)
             val top = maxOf(days.maxOf { it.value }, goalLine, 1) * 1.08f
@@ -447,11 +447,11 @@ private fun totalText(track: Track, v: Long): String = when (track) {
     Track.PROTEIN -> if (v >= 10_000) String.format(Locale.US, "%.1f kg", v / 1000.0) else String.format(Locale.US, "%,d g", v)
 }
 
-private fun dayNote(track: Track, p: DayPoint): String {
+private fun dayNote(state: AppState, track: Track, p: DayPoint): String {
     if (!p.known) return ""
     val hit = if (p.goal > 0 && p.value >= p.goal) "Goal hit" else "Goal ${valueText(track, p.goal)}"
     return when (track) {
-        Track.STEPS -> "${String.format(Locale.US, "%.1f", stepsKm(p.value))} km\n$hit"
+        Track.STEPS -> "${String.format(Locale.US, "%.1f", state.kmOf(p.value))} km\n$hit"
         Track.PROTEIN -> if (p.kcal > 0) "${fmt(p.kcal)} kcal\n$hit" else hit
         Track.WATER -> hit
     }

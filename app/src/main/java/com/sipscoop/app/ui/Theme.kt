@@ -50,7 +50,7 @@ object C {
     val Bg: Color get() = pick(0xFFEEF0F3, 0xFF0E1014)
     val Surface: Color get() = pick(0xB3FFFFFF, 0x17FFFFFF)
     val Ink: Color get() = pick(0xFF111418, 0xFFF2F4F7)
-    val Muted: Color get() = pick(0xFF6B7280, 0xFF8B93A1)
+    val Muted: Color get() = pick(0xFF626974, 0xFFA6ADB8)
     val Line: Color get() = pick(0x1A0F1318, 0x1FFFFFFF)
     val NavLine: Color get() = pick(0x0F0F1318, 0x14FFFFFF)
     val Faint: Color get() = pick(0x0D0F1318, 0x0DFFFFFF)
@@ -106,8 +106,17 @@ object C {
     val SheetTop: Color get() = pick(0xFFFFFFFF, 0xFF2A2E36)
     val SheetBottom: Color get() = pick(0xFFF3F5F8, 0xFF1A1D23)
 
+    /** Wells: a shade darker than the glass around them. */
+    val Well: Color get() = pick(0x0A0F1318, 0x21000000)
+    val WellDeep: Color get() = pick(0x170F1318, 0x3D000000)
+    /** The floating bottom bar. It is solid, so the page doesn't show through while scrolling. */
+    val DockTop: Color get() = pick(0xFFFFFFFF, 0xFF2B3038)
+    val DockBottom: Color get() = pick(0xFFF7F8FA, 0xFF24282F)
+    val DockEdge: Color get() = pick(0x240F1318, 0x2EFFFFFF)
+    val TabIdle: Color get() = pick(0xFF5C636E, 0xFFB4BAC4)
+
     /** The page background runs from a slightly lighter top to a deeper bottom. */
-    val PageTop: Color get() = pick(0xFFF7F8FA, 0xFF1A1D23)
+    val PageTop: Color get() = pick(0xFFF7F8FA, 0xFF20242B)
     val PageMid: Color get() = pick(0xFFEEF0F3, 0xFF0E1014)
     val PageBottom: Color get() = pick(0xFFE6E9EE, 0xFF08090B)
 

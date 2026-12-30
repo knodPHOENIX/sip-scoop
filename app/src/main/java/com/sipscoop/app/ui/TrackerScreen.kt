@@ -64,6 +64,27 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.offset
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.setProgress
+import androidx.compose.ui.semantics.progressBarRangeInfo
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
+import androidx.compose.ui.text.style.TextOverflow
+import kotlin.math.roundToInt
+import com.sipscoop.app.data.Food
 import com.sipscoop.app.data.AppState
 import com.sipscoop.app.data.Entry
 import com.sipscoop.app.data.KCAL_DAY_MAX
@@ -79,7 +100,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.util.Locale
 
-enum class Kind { WATER, PROTEIN }
+import androidx.compose.foundation.clickable
 
 fun fmt(n: Int): String = String.format(Locale.US, "%,d", n)
 
@@ -89,418 +110,371 @@ fun liters(ml: Int): String {
     return "$s L"
 }
 
-private val WATER_LABELS = listOf("Glass", "Bottle", "A few sips")
+/** "14:05" as "2:05 PM". */
+fun clock12(time: String): String {
+    val h = time.substringBefore(":").toIntOrNull() ?: return time
+    val m = time.substringAfter(":", "00").take(2)
+    return "${if (h % 12 == 0) 12 else h % 12}:$m ${if (h % 24 < 12) "AM" else "PM"}"
+}
 
-@OptIn(ExperimentalLayoutApi::class)
+/** Room under each page, so its last card scrolls clear of the floating bottom bar. */
+val PageBottomRoom = 104.dp
+
+/** Every main page: cards one under another, scrolling beneath the bottom bar. */
 @Composable
-fun TrackerScreen(
-    kind: Kind,
-    state: AppState,
-    update: ((AppState) -> AppState) -> Unit,
-    onSearchFood: () -> Unit = {},
-    /** Rings view: the shared rings show progress, so skip the glass/bar and add the weekly chart. */
-    compact: Boolean = false
-) {
-    val isWater = kind == Kind.WATER
-    val accent = if (isWater) WaterAccent else ProteinAccent
-    val unit = if (isWater) "ml" else "g"
-    val total = if (isWater) state.waterTotal else state.proteinTotal
-    val goal = maxOf(1, if (isWater) state.waterGoal else state.proteinGoal)
-    val entries = if (isWater) state.water else state.protein
-    val quick = if (isWater) state.waterQuick else state.proteinQuick
-    val fraction = total.toFloat() / goal
-    val left = maxOf(0, goal - total)
+fun PageColumn(content: @Composable ColumnScope.() -> Unit) {
+    Column(
+        Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(start = 20.dp, end = 20.dp, top = 2.dp, bottom = PageBottomRoom),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+        content = content
+    )
+}
 
+/** A row that can be tapped (and held). The pop-up it opens grows out of it. */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+fun TapRow(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    label: String? = null,
+    onHold: (() -> Unit)? = null,
+    holdLabel: String? = null,
+    content: @Composable RowScope.() -> Unit
+) {
+    val view = LocalView.current
+    val (origin, tap) = rememberTap(onClick)
+    Row(
+        modifier
+            .trackOrigin(origin)
+            .combinedClickable(
+                onClickLabel = label,
+                onLongClickLabel = holdLabel,
+                onLongClick = onHold?.let { hold -> { Haptics.long(view); PopupOrigin.mark(origin.rect); hold() } },
+                onClick = tap
+            ),
+        verticalAlignment = Alignment.CenterVertically,
+        content = content
+    )
+}
+
+/** A note that shows for a few seconds, for example when the daily limit is reached. */
+private class Notice {
+    var text by mutableStateOf<String?>(null)
+    var key by mutableIntStateOf(0)
+    fun show(t: String) { text = t; key++ }
+}
+
+@Composable
+private fun rememberNotice(): Notice {
+    val n = remember { Notice() }
+    LaunchedEffect(n.key) {
+        if (n.text != null) {
+            delay(3500)
+            n.text = null
+        }
+    }
+    return n
+}
+
+@Composable
+private fun NoticeBox(notice: Notice) {
+    AnimatedVisibility(visible = notice.text != null) { NoteBox(notice.text ?: "", warning = true) }
+}
+
+// ---------------------------------------------------------------- water
+
+private const val POUR_MIN = 50
+private const val POUR_MAX = 500
+private const val POUR_STEP = 50
+
+/** Water: one slider to add, this week, and today's list. */
+@Composable
+fun WaterScreen(state: AppState, update: ((AppState) -> AppState) -> Unit) {
+    val goal = maxOf(1, state.waterGoal)
+    val left = maxOf(0, goal - state.waterTotal)
     val scope = rememberCoroutineScope()
     val pops = remember { mutableStateListOf<Pop>() }
-    var bump by remember { mutableIntStateOf(0) }
-    var editing by remember { mutableStateOf(false) }
-    var showCustom by remember { mutableStateOf(false) }
-    var showGoal by remember { mutableStateOf(false) }
-    var showKcalGoal by remember { mutableStateOf(false) }
-    var showKcalAdd by remember { mutableStateOf(false) }
-    var editEntry by remember { mutableStateOf<Entry?>(null) }
-    var showEditAll by remember { mutableStateOf(false) }
-    // The chip menu under the rings asks this page to open one of its edits.
-    val request = TrackerEdits.request.value
-    LaunchedEffect(request) {
-        if (request != null && request.first == kind) {
-            when (request.second) {
-                EditAction.GOAL -> showGoal = true
-                EditAction.TODAY -> showEditAll = true
-                EditAction.AMOUNTS -> editing = true
-            }
-            TrackerEdits.request.value = null
-        }
-    }
-    var limitMsg by remember { mutableStateOf<String?>(null) }
-    var limitKey by remember { mutableIntStateOf(0) }
-    val room = if (isWater) state.waterRoom else state.proteinRoom
-    val dayMaxText = if (isWater) "10,000 ml" else "400 g"
-
-    LaunchedEffect(limitKey) {
-        if (limitMsg != null) {
-            delay(3500)
-            limitMsg = null
-        }
-    }
+    val notice = rememberNotice()
+    var showType by remember { mutableStateOf(false) }
+    var editRow by remember { mutableStateOf<LogRow?>(null) }
 
     fun add(amount: Int) {
         if (amount <= 0) return
+        val room = state.waterRoom
         if (room <= 0) {
-            limitMsg = "You've reached today's limit of $dayMaxText. Nothing more can be added today."
-            limitKey++
+            notice.show("You've reached today's limit of 10,000 ml. Nothing more can be added today.")
             return
         }
         val actual = minOf(amount, room)
-        update { if (isWater) it.addWater(actual) else it.addProtein(actual) }
-        if (actual < amount) {
-            limitMsg = "Only $actual $unit added. $dayMaxText is the most you can log in a day."
-            limitKey++
-        }
-        bump++
+        update { it.addWater(actual) }
+        if (actual < amount) notice.show("Only $actual ml added. 10,000 ml is the most you can log in a day.")
         val id = System.nanoTime()
-        pops.add(Pop(id, "+$actual $unit"))
+        pops.add(Pop(id, "+$actual ml"))
         scope.launch {
             delay(1000)
             pops.removeAll { it.id == id }
         }
     }
 
-    fun setQuick(index: Int, value: Int) = update { s ->
-        if (isWater) s.copy(waterQuick = s.waterQuick.mapIndexed { j, v -> if (j == index) value else v })
-        else s.copy(proteinQuick = s.proteinQuick.mapIndexed { j, v -> if (j == index) value else v })
-    }
-
-    val msg = if (isWater) {
-        when {
-            total == 0 -> "Fresh day! Start with one glass of water."
-            fraction >= 1f -> "Goal smashed! Your water is done for today."
-            fraction < 0.5f -> "Good start! ${fmt(left)} ml to go."
-            else -> "Nice pace! ${(left + 249) / 250} more glasses and you hit ${liters(goal)}."
-        }
-    } else {
-        when {
-            total == 0 -> "Let's fuel up! Log your first meal."
-            fraction >= 1f -> "Protein goal done. Strong work today!"
-            fraction < 0.5f -> "$total g in. Keep it coming!"
-            else -> "$total g already! Only $left g to go."
-        }
-    }
-
-    val shown by animateIntAsState(total, tween(700, easing = FastOutSlowInEasing), label = "count")
-
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(start = 20.dp, end = 20.dp, top = if (compact) 0.dp else 6.dp, bottom = 18.dp),
-        verticalArrangement = Arrangement.spacedBy(if (compact) 12.dp else 16.dp)
-    ) {
-        // Rings view on the Diet page: no tip bubble, so calories, buttons and foods sit higher.
-        if (!(compact && !isWater)) Row(
-            verticalAlignment = if (compact) Alignment.CenterVertically else Alignment.Bottom,
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            if (compact) {
-                // Small mascot, no hop room above it: the rings already take the top of the screen.
-                if (isWater) DripMascot(Modifier.size(38.dp, 54.dp), celebrate = fraction >= 1f)
-                else EggMascot(Modifier.size(42.dp, 54.dp), celebrate = fraction >= 1f)
-            } else {
-                Hopping(bump, Modifier.padding(top = 18.dp)) {
-                    if (isWater) DripMascot(Modifier.size(56.dp, 82.dp), celebrate = fraction >= 1f)
-                    else EggMascot(Modifier.size(58.dp, 74.dp), celebrate = fraction >= 1f)
-                }
-            }
-            AnimatedContent(
-                targetState = msg,
-                transitionSpec = {
-                    (fadeIn(tween(300)) + slideInHorizontally(tween(300)) { -it / 10 }) togetherWith fadeOut(tween(150))
-                },
-                label = "msg",
-                modifier = Modifier.weight(1f)
-            ) { m ->
-                SpeechBubble(m, if (isWater) C.Line else C.OrangeLine, Modifier.fillMaxWidth())
-            }
-        }
-
-        if (compact) {
-            // Rings view: goal and edits open from the chip under the rings (hold it).
-        } else if (isWater) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(22.dp, Alignment.CenterHorizontally),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Box(Modifier.size(150.dp, 190.dp), contentAlignment = Alignment.Center) {
-                    WaterGlass(fraction, Modifier.size(150.dp, 190.dp))
-                    PopLayer(pops, C.BlueDark, Modifier.size(150.dp, 190.dp))
-                }
-                Column {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Pulse(bump) { Text(fmt(shown), style = T.display(42, C.BlueDark)) }
-                        EditTotalButton(accent) { showEditAll = true }
-                    }
-                    Text("of ${fmt(goal)} ml", style = T.bold(15, C.Muted))
-                    Spacer(Modifier.height(10.dp))
-                    DoneBadge(fraction)
-                    Spacer(Modifier.height(8.dp))
-                    Pill("Goal ${liters(goal)} · edit", accent) { showGoal = true }
-                }
-            }
-        } else {
-            FoodSearchBar(onClick = onSearchFood)
+    PageColumn {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Box {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .glass(RoundedCornerShape(20.dp), tint = C.Orange)
-                        .padding(18.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Pulse(bump) { Text("$shown", style = T.display(52, C.OrangeText)) }
-                        Text("  / $goal g  ", style = T.bold(16, C.Muted))
-                        EditTotalButton(accent) { showEditAll = true }
-                        Spacer(Modifier.weight(1f))
-                        Pill("Goal · edit", accent) { showGoal = true }
-                    }
-                    Text(if (fraction >= 1f) "Goal reached!" else "$left g to go", style = T.bold(14, C.OrangeText))
-                    ProteinBar(fraction)
-                    Milestones(total, goal)
-                }
-                PopLayer(
-                    pops, C.OrangeText,
-                    Modifier
-                        .align(Alignment.TopCenter)
-                        .fillMaxWidth()
-                        .height(70.dp)
+                PourSlider(
+                    amount = state.waterPour,
+                    onChange = { v -> update { it.copy(waterPour = v, pourLearned = true) } },
+                    onAdd = { add(state.waterPour) },
+                    onType = { showType = true }
+                )
+                PopLayer(pops, C.BlueDark, Modifier.align(Alignment.TopCenter).fillMaxWidth().height(40.dp))
+            }
+            // Shown until the slider has been moved once.
+            AnimatedVisibility(visible = !state.pourLearned) {
+                Text(
+                    "Tap + to add. Slide it to change the amount.",
+                    style = T.body(12, C.Muted), textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth()
                 )
             }
         }
-
-        // Diet page: today's calories, from food search or typed in.
-        if (!isWater) {
-            CalorieBar(
-                total = state.kcalTotal,
-                goal = state.kcalGoal,
-                onEditGoal = { showKcalGoal = true },
-                onAdd = { showKcalAdd = true }
-            )
-        }
-
-        AnimatedVisibility(visible = limitMsg != null) {
-            NoteBox(limitMsg ?: "", warning = true)
-        }
-
-        // Quick add
-        Box {
-        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            if (compact && editing) {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    SectionLabel("Edit amounts")
-                    Pill("Done", accent) { editing = false }
-                }
-            }
-            if (!compact) {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    SectionLabel("Quick add")
-                    Pill(if (editing) "Done" else "Edit amounts", accent) { editing = !editing }
-                }
-            }
-            // Rings view, water: three small buttons in one line (+100 ml, +250 ml, Custom).
-            val slim = compact && isWater
-            val cols = if (slim) 3 else if (isWater) 2 else 4
-            val cells = if (slim) listOf(2, 0).filter { it in quick.indices } + listOf(-1)
-            else quick.indices.toList() + listOf(-1)
-            val tall = isWater && !slim
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                cells.chunked(cols).forEach { row ->
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        row.forEach { idx ->
-                            Box(Modifier.weight(1f)) {
-                                when {
-                                    idx == -1 -> Btn3D(
-                                        onClick = { showCustom = true },
-                                        face = accent.card, edge = accent.line, border = accent.line,
-                                        minHeight = if (tall) 62.dp else 50.dp,
-                                        horizontalAlignment = if (tall) Alignment.Start else Alignment.CenterHorizontally,
-                                        contentPadding = if (tall) PaddingValues(horizontal = 16.dp, vertical = 8.dp) else PaddingValues(4.dp)
-                                    ) {
-                                        Text("Custom", style = T.display(if (tall) 22 else 17), maxLines = 1)
-                                        if (tall) Text("Type an amount", style = T.bold(13, C.Muted))
-                                    }
-                                    editing -> InlineNumber(
-                                        value = quick[idx], unit = unit, accent = accent, max = Limits.max(isWater),
-                                        onChange = { setQuick(idx, it) },
-                                        modifier = Modifier.fillMaxWidth()
-                                    )
-                                    else -> {
-                                        val primary = idx == 0
-                                        val v = quick[idx]
-                                        Btn3D(
-                                            onClick = { add(v) },
-                                            face = if (primary) accent.face else C.Surface,
-                                            edge = if (primary) accent.edge else accent.line,
-                                            minHeight = if (tall) 62.dp else 50.dp,
-                                            horizontalAlignment = if (tall) Alignment.Start else Alignment.CenterHorizontally,
-                                            contentPadding = if (tall) PaddingValues(horizontal = 16.dp, vertical = 8.dp) else PaddingValues(4.dp)
-                                        ) {
-                                            Text(
-                                                "+$v $unit",
-                                                style = T.display(if (tall) 22 else if (slim) 17 else 19, if (primary) Color.White else accent.text),
-                                                maxLines = 1
-                                            )
-                                            if (tall) {
-                                                Text(
-                                                    WATER_LABELS.getOrElse(idx) { "Quick" },
-                                                    style = T.bold(13, if (primary) Color(0xFFE6F5FE) else C.Muted)
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        repeat(cols - row.size) { Spacer(Modifier.weight(1f)) }
-                    }
-                }
-            }
-        }
-        if (compact) PopLayer(pops, accent.text, Modifier.align(Alignment.TopCenter).fillMaxWidth().height(40.dp))
-        }
-
-        if (isWater && !compact) SwipeHint()
-        if (!isWater && compact) FoodSearchBar(onClick = onSearchFood)
-        if (compact && isWater) {
-            WeekBars(state, Track.WATER, "Water this week", Modifier.fillMaxWidth().height(190.dp))
-        }
-
-        // Quick foods (protein only)
-        if (!isWater) {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                SectionLabel("Quick foods")
-                if (!editing) {
-                    state.foods.chunked(2).forEach { row ->
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            row.forEach { f ->
-                                Btn3D(
-                                    onClick = { add(f.grams) },
-                                    face = C.Surface, edge = C.Line, border = C.Line,
-                                    depth = 4.dp, modifier = Modifier.weight(1f),
-                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
-                                ) {
-                                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                                        Text(f.name, style = T.body(14), modifier = Modifier.weight(1f), maxLines = 1)
-                                        Text("${f.grams} g", style = T.bold(14, C.OrangeText))
-                                    }
-                                }
-                            }
-                            if (row.size == 1) Spacer(Modifier.weight(1f))
-                        }
-                    }
-                } else {
-                    state.foods.forEachIndexed { i, f ->
-                        key(i) {
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                InlineText(
-                                    value = f.name,
-                                    onChange = { n -> update { s -> s.copy(foods = s.foods.mapIndexed { j, x -> if (j == i) x.copy(name = n) else x }) } },
-                                    modifier = Modifier.weight(1f)
-                                )
-                                InlineNumber(
-                                    value = f.grams, unit = "g", accent = accent, max = Limits.PROTEIN_MAX,
-                                    onChange = { g -> update { s -> s.copy(foods = s.foods.mapIndexed { j, x -> if (j == i) x.copy(grams = g) else x }) } },
-                                    modifier = Modifier.width(86.dp)
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        // Protein in rings view: quick foods first, the weekly chart just below (scroll for it).
-        if (compact && !isWater) {
-            WeekBars(state, Track.PROTEIN, "Protein this week", Modifier.fillMaxWidth().height(190.dp))
-        }
-
-        // Today's log
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                SectionLabel("Today · tap to change")
-                val canUndo = entries.isNotEmpty()
-                val undoAlpha by animateFloatAsState(if (canUndo) 1f else 0.4f, label = "undo")
-                SquishButton(
-                    onClick = {
-                        if (canUndo) update { s ->
-                            if (isWater) s.copy(water = s.water.dropLast(1)) else s.copy(protein = s.protein.dropLast(1))
-                        }
-                    },
-                    background = Color.Transparent,
-                    modifier = Modifier.graphicsLayer { alpha = undoAlpha },
-                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp)
-                ) { Text("Undo last", style = T.bold(13, accent.text)) }
-            }
-            if (entries.isEmpty()) {
-                Text("Nothing logged yet today.", style = T.body(14, C.Muted))
-            } else {
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    entries.forEach { e ->
-                        key(e.id) {
-                            EntryChip("${e.time} · ${e.amount} $unit", accent) { editEntry = e }
-                        }
-                    }
-                }
-            }
-        }
-        Spacer(Modifier.height(8.dp))
+        NoticeBox(notice)
+        WeekBars(state, Track.WATER, "This week", Modifier.fillMaxWidth().height(178.dp))
+        val glasses = (left + state.waterPour - 1) / maxOf(1, state.waterPour)
+        LogCard(
+            rows = state.water.map { LogRow(it, "${fmt(it.amount)} ml") },
+            note = when {
+                state.waterTotal >= goal -> "Goal reached"
+                state.waterPour in 150..350 -> if (glasses == 1) "1 more glass to go" else "$glasses more glasses to go"
+                else -> "${fmt(left)} ml to go"
+            },
+            empty = "Nothing yet today. Start with one glass of water."
+        ) { editRow = it }
     }
 
-    if (showCustom) {
+    if (showType) {
+        val room = state.waterRoom
         AmountDialog(
-            title = if (isWater) "Add water" else "Add protein",
-            initial = 0, unit = unit, accent = accent, confirmLabel = "Add",
+            title = "Add water",
+            initial = 0, unit = "ml", accent = WaterAccent, confirmLabel = "Add",
             max = maxOf(1, room),
-            maxNote = if (room <= 0) "You've reached today's limit of $dayMaxText."
-            else "You can add ${fmt(room)} $unit more today. $dayMaxText is the daily limit.",
-            onDismiss = { showCustom = false },
+            maxNote = if (room <= 0) "You've reached today's limit of 10,000 ml."
+            else "You can add ${fmt(room)} ml more today. 10,000 ml is the daily limit.",
+            onDismiss = { showType = false },
             onConfirm = { v ->
                 add(v)
-                showCustom = false
+                showType = false
             }
         )
     }
-    if (showGoal) {
+    editRow?.let { r -> EntryDialog(state, update, r.entry, Track.WATER) { editRow = null } }
+    EditRequests(state, update, Track.WATER)
+}
+
+/**
+ * The one control for adding water. Tap the white knob to add; slide to change how much,
+ * and it stays there for next time. Tap the bar beside the knob to type an exact amount.
+ */
+@Composable
+private fun PourSlider(amount: Int, onChange: (Int) -> Unit, onAdd: () -> Unit, onType: () -> Unit) {
+    val view = LocalView.current
+    val density = LocalDensity.current
+    val change by rememberUpdatedState(onChange)
+    val add by rememberUpdatedState(onAdd)
+    val type by rememberUpdatedState(onType)
+    val now by rememberUpdatedState(amount)
+    val origin = remember { OriginHolder() }
+    val shape = RoundedCornerShape(22.dp)
+    val inner = RoundedCornerShape(18.dp)
+    val knobW = 56.dp
+    BoxWithConstraints(
+        Modifier
+            .fillMaxWidth()
+            .height(60.dp)
+            .trackOrigin(origin)
+            .background(C.pickColor(0x14_0F1318, 0x59_000000), shape)
+            .border(1.dp, Brush.verticalGradient(listOf(C.pickColor(0x1F0F1318, 0x66000000), C.pickColor(0x0A0F1318, 0x14FFFFFF))), shape)
+            .padding(4.dp)
+    ) {
+        val travel = maxWidth - knobW
+        val travelPx = with(density) { travel.toPx() }.coerceAtLeast(1f)
+        val knobPx = with(density) { knobW.toPx() }
+        val target = ((amount - POUR_MIN).toFloat() / (POUR_MAX - POUR_MIN)).coerceIn(0f, 1f)
+        val f by animateFloatAsState(target, spring(dampingRatio = 0.8f, stiffness = Spring.StiffnessMedium), label = "pour")
+        val x = travel * f
+        val pop = remember { Animatable(1f) }
+        val scope = rememberCoroutineScope()
+        val addNow = {
+            Haptics.tap(view)
+            add()
+            scope.launch {
+                pop.snapTo(0.9f)
+                pop.animateTo(1f, spring(dampingRatio = 0.45f, stiffness = Spring.StiffnessMedium))
+            }
+            Unit
+        }
+
+        Box(
+            Modifier
+                .fillMaxSize()
+                .semantics {
+                    contentDescription = "Add water. Set to $amount millilitres."
+                    progressBarRangeInfo = ProgressBarRangeInfo(amount.toFloat(), POUR_MIN.toFloat()..POUR_MAX.toFloat(), (POUR_MAX - POUR_MIN) / POUR_STEP - 1)
+                    setProgress { v -> change(snapPour(v)); true }
+                    onClick(label = "Add $amount millilitres") { addNow(); true }
+                }
+                .pointerInput(travelPx) {
+                    detectTapGestures { o ->
+                        val at = travelPx * ((now - POUR_MIN).toFloat() / (POUR_MAX - POUR_MIN)).coerceIn(0f, 1f)
+                        if (o.x in (at - 6.dp.toPx())..(at + knobPx + 6.dp.toPx())) addNow()
+                        else {
+                            Haptics.tap(view)
+                            PopupOrigin.mark(origin.rect)
+                            type()
+                        }
+                    }
+                }
+                .pointerInput(travelPx) {
+                    var value = 0f
+                    detectHorizontalDragGestures(
+                        onDragStart = { value = now.toFloat() }
+                    ) { ch, dx ->
+                        ch.consume()
+                        value = (value + dx / travelPx * (POUR_MAX - POUR_MIN)).coerceIn(POUR_MIN.toFloat(), POUR_MAX.toFloat())
+                        val v = snapPour(value)
+                        if (v != now) {
+                            Haptics.tick(view)
+                            change(v)
+                        }
+                    }
+                }
+        ) {
+            // The water, from the left edge to the knob.
+            Box(
+                Modifier
+                    .width(x + knobW)
+                    .fillMaxHeight()
+                    .background(Brush.horizontalGradient(listOf(C.pickColor(0xFF6FAAF3, 0xFF234E80), C.pickColor(0xFF2F80ED, 0xFF3B8BE6))), inner)
+            )
+            val inside = x >= 88.dp
+            Text(
+                "$amount ml",
+                style = T.display(19, if (inside) Color.White else C.Ink),
+                maxLines = 1, softWrap = false,
+                modifier = Modifier
+                    .align(Alignment.CenterStart)
+                    .offset(x = if (inside) 16.dp else x + knobW + 14.dp)
+            )
+            if (amount <= 350) {
+                Text("$POUR_MAX", style = T.bold(13, C.Muted), modifier = Modifier.align(Alignment.CenterEnd).padding(end = 16.dp))
+            }
+            Box(
+                Modifier
+                    .offset(x = x)
+                    .width(knobW)
+                    .fillMaxHeight()
+                    .graphicsLayer { scaleX = pop.value; scaleY = pop.value }
+                    .shadow(6.dp, inner)
+                    .background(Brush.verticalGradient(listOf(Color.White, Color(0xFFDCE9FA))), inner),
+                contentAlignment = Alignment.Center
+            ) { LineIcon("M12 5 L12 19 M5 12 L19 12", Color(0xFF1F6FD6), 22.dp, 2.6f) }
+        }
+    }
+}
+
+private fun snapPour(v: Float): Int = ((v / POUR_STEP).roundToInt() * POUR_STEP).coerceIn(POUR_MIN, POUR_MAX)
+
+// ---------------------------------------------------------------- diet
+
+/** Diet: calories with one bar to add anything, quick foods, this week, and today's list. */
+@Composable
+fun DietScreen(state: AppState, update: ((AppState) -> AppState) -> Unit, onSearchFood: () -> Unit) {
+    val goal = maxOf(1, state.proteinGoal)
+    val left = maxOf(0, goal - state.proteinTotal)
+    val scope = rememberCoroutineScope()
+    val pops = remember { mutableStateListOf<Pop>() }
+    val notice = rememberNotice()
+    var showSheet by remember { mutableStateOf(false) }
+    var showProtein by remember { mutableStateOf(false) }
+    var showKcal by remember { mutableStateOf(false) }
+    var showKcalGoal by remember { mutableStateOf(false) }
+    var showFoods by remember { mutableStateOf(false) }
+    var editRow by remember { mutableStateOf<LogRow?>(null) }
+
+    fun add(amount: Int) {
+        if (amount <= 0) return
+        val room = state.proteinRoom
+        if (room <= 0) {
+            notice.show("You've reached today's limit of 400 g. Nothing more can be added today.")
+            return
+        }
+        val actual = minOf(amount, room)
+        update { it.addProtein(actual) }
+        if (actual < amount) notice.show("Only $actual g added. 400 g is the most you can log in a day.")
+        val id = System.nanoTime()
+        pops.add(Pop(id, "+$actual g"))
+        scope.launch {
+            delay(1000)
+            pops.removeAll { it.id == id }
+        }
+    }
+
+    PageColumn {
+        CalorieCard(
+            total = state.kcalTotal, goal = state.kcalGoal,
+            onGoal = { showKcalGoal = true }, onAdd = { showSheet = true }
+        )
+        NoticeBox(notice)
+        Box {
+            QuickFoods(state.foods, onAdd = { add(it.grams) }, onEdit = { showFoods = true })
+            PopLayer(pops, C.OrangeText, Modifier.align(Alignment.TopCenter).fillMaxWidth().height(40.dp))
+        }
+        WeekBars(state, Track.PROTEIN, "This week", Modifier.fillMaxWidth().height(178.dp))
+        LogCard(
+            rows = (state.protein.map { LogRow(it, "${it.amount} g") } + state.kcal.map { LogRow(it, "${fmt(it.amount)} kcal", kcal = true) })
+                .sortedBy { it.entry.id },
+            note = if (left == 0) "Protein goal reached" else "$left g protein to go",
+            empty = "Nothing yet today. Log your first meal."
+        ) { editRow = it }
+    }
+
+    if (showSheet) {
+        AddToDietSheet(
+            foods = state.foods,
+            onDismiss = { showSheet = false },
+            onSearch = { showSheet = false; onSearchFood() },
+            onFood = { f -> showSheet = false; add(f.grams) },
+            onProtein = { showSheet = false; showProtein = true },
+            onKcal = { showSheet = false; showKcal = true }
+        )
+    }
+    if (showProtein) {
+        val room = state.proteinRoom
         AmountDialog(
-            title = "Daily goal",
-            initial = goal, unit = unit, accent = accent, confirmLabel = "Save",
-            step = if (isWater) 250 else 5,
-            max = Limits.max(isWater),
-            maxNote = Limits.maxNote(isWater),
-            warning = { v -> Limits.goalWarning(isWater, v) },
-            onDismiss = { showGoal = false },
+            title = "Add protein",
+            initial = 0, unit = "g", accent = ProteinAccent, confirmLabel = "Add",
+            max = maxOf(1, room),
+            maxNote = if (room <= 0) "You've reached today's limit of 400 g."
+            else "You can add $room g more today. 400 g is the daily limit.",
+            onDismiss = { showProtein = false },
             onConfirm = { v ->
-                update { s -> if (isWater) s.copy(waterGoal = v) else s.copy(proteinGoal = v) }
-                showGoal = false
+                add(v)
+                showProtein = false
             }
         )
     }
-    if (showKcalAdd) {
-        val kcalRoom = (KCAL_DAY_MAX - state.kcalTotal).coerceAtLeast(0)
+    if (showKcal) {
+        val room = (KCAL_DAY_MAX - state.kcalTotal).coerceAtLeast(0)
         AmountDialog(
             title = "Add calories",
             initial = 0, unit = "kcal", accent = ProteinAccent, confirmLabel = "Add",
-            max = maxOf(1, minOf(KCAL_ENTRY_MAX, kcalRoom)),
-            maxNote = if (kcalRoom <= 0) "You've reached today's limit of ${fmt(KCAL_DAY_MAX)} kcal."
-            else "You can add up to ${fmt(minOf(KCAL_ENTRY_MAX, kcalRoom))} kcal at a time.",
-            onDismiss = { showKcalAdd = false },
+            max = maxOf(1, minOf(KCAL_ENTRY_MAX, room)),
+            maxNote = if (room <= 0) "You've reached today's limit of ${fmt(KCAL_DAY_MAX)} kcal."
+            else "You can add up to ${fmt(minOf(KCAL_ENTRY_MAX, room))} kcal at a time.",
+            onDismiss = { showKcal = false },
             onConfirm = { v ->
                 update { it.addKcal(v) }
-                showKcalAdd = false
+                showKcal = false
             }
         )
     }
@@ -519,72 +493,285 @@ fun TrackerScreen(
             }
         )
     }
-    if (showEditAll) {
-        EditReadingDialog(
+    editRow?.let { r -> EntryDialog(state, update, r.entry, if (r.kcal) null else Track.PROTEIN) { editRow = null } }
+    if (showFoods) FoodsDialog(state, update) { showFoods = false }
+    EditRequests(state, update, Track.PROTEIN, onAmounts = { showFoods = true })
+}
+
+/** Today's calories against the goal (tap to change it), and below it the one bar that adds anything. */
+@Composable
+private fun CalorieCard(total: Int, goal: Int, onGoal: () -> Unit, onAdd: () -> Unit) {
+    val over = total > goal
+    val fill by animateFloatAsState((total.toFloat() / maxOf(1, goal)).coerceIn(0f, 1f), tween(600), label = "kcal")
+    val color = if (over) C.Red else C.Orange
+    Column(Modifier.fillMaxWidth().glass(CardShape).padding(6.dp)) {
+        val (origin, tap) = rememberTap(onGoal)
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .trackOrigin(origin)
+                .clip(RoundedCornerShape(16.dp))
+                .clickable(onClickLabel = "Change calorie goal", onClick = tap)
+                .padding(start = 10.dp, end = 10.dp, top = 9.dp, bottom = 13.dp),
+            verticalArrangement = Arrangement.spacedBy(9.dp)
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("Calories", style = T.bold(15), modifier = Modifier.weight(1f))
+                Text(fmt(total), style = T.display(18, if (over) C.Red else C.Ink))
+                Text(" / ${fmt(goal)} kcal", style = T.body(12, C.Muted))
+            }
+            Box(Modifier.fillMaxWidth().height(9.dp).background(C.WellDeep, CircleShape)) {
+                Box(Modifier.fillMaxWidth(fill).fillMaxHeight().background(color, CircleShape).glassSheen(CircleShape))
+            }
+            if (over) Text("${fmt(total - goal)} kcal over your goal", style = T.bold(12, C.Red))
+        }
+        SearchWell("Add food or protein", C.Ink, onAdd)
+    }
+}
+
+/** A sunken bar that looks like, and opens, a search. */
+@Composable
+private fun SearchWell(text: String, color: Color, onClick: () -> Unit) {
+    val shape = RoundedCornerShape(17.dp)
+    TapRow(
+        onClick,
+        Modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(C.WellDeep)
+            .border(1.dp, C.Line, shape)
+            .heightIn(min = 50.dp)
+            .padding(horizontal = 16.dp)
+    ) {
+        LineIcon(Ic.SEARCH, C.OrangeText, 19.dp, 2.4f)
+        Spacer(Modifier.width(12.dp))
+        Text(text, style = T.bold(15, color), maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
+}
+
+/** Saved foods in one card, two to a row. One tap adds; hold to change them. */
+@Composable
+private fun QuickFoods(foods: List<Food>, onAdd: (Food) -> Unit, onEdit: () -> Unit) {
+    if (foods.isEmpty()) return
+    Column(Modifier.fillMaxWidth().glass(CardShape).clip(CardShape)) {
+        CardTitle("Quick foods", "Hold to edit", Modifier.padding(start = 16.dp, end = 16.dp, top = 13.dp, bottom = 5.dp))
+        foods.chunked(2).forEachIndexed { r, pair ->
+            if (r > 0) HairLine()
+            Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min)) {
+                pair.forEachIndexed { i, f ->
+                    if (i > 0) StandingLine()
+                    FoodCell(f, Modifier.weight(1f), { onAdd(f) }, onEdit)
+                }
+                if (pair.size == 1) Spacer(Modifier.weight(1f))
+            }
+        }
+    }
+}
+
+@Composable
+private fun FoodCell(f: Food, modifier: Modifier, onAdd: () -> Unit, onEdit: () -> Unit) {
+    TapRow(
+        onAdd,
+        modifier.heightIn(min = 48.dp).padding(horizontal = 16.dp),
+        label = "Add ${f.grams} grams", onHold = onEdit, holdLabel = "Edit quick foods"
+    ) {
+        Text(f.name, style = T.bold(14), modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Spacer(Modifier.width(6.dp))
+        Text("+${f.grams} g", style = T.bold(14, C.OrangeText), maxLines = 1, softWrap = false)
+    }
+}
+
+/** The sheet behind "Add food or protein": search, saved foods, or a typed number. */
+@Composable
+private fun AddToDietSheet(
+    foods: List<Food>,
+    onDismiss: () -> Unit,
+    onSearch: () -> Unit,
+    onFood: (Food) -> Unit,
+    onProtein: () -> Unit,
+    onKcal: () -> Unit
+) {
+    Popup(onDismiss = onDismiss, centered = false, atBottom = true) {
+        // The sheet folds away first, then the choice happens.
+        val close = LocalPopupClose.current
+        fun then(action: () -> Unit) { if (close != null) close(action) else action() }
+        PopupTitle("Add to diet", centered = false)
+        SearchWell("Search any food", C.Muted) { then(onSearch) }
+        Column {
+            foods.forEach { f ->
+                SheetRow(f.name, "${f.grams} g", C.OrangeText) { then { onFood(f) } }
+                HairLine()
+            }
+            SheetRow("Protein only", "Type", C.Muted) { then(onProtein) }
+            HairLine()
+            SheetRow("Calories only", "Type", C.Muted) { then(onKcal) }
+        }
+    }
+}
+
+@Composable
+private fun SheetRow(name: String, value: String, color: Color, onClick: () -> Unit) {
+    TapRow(onClick, Modifier.fillMaxWidth().heightIn(min = 50.dp)) {
+        Text(name, style = T.bold(15), modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(value, style = T.bold(15, color), maxLines = 1)
+    }
+}
+
+/** Change the names and grams of the quick foods. */
+@Composable
+private fun FoodsDialog(state: AppState, update: ((AppState) -> AppState) -> Unit, onDismiss: () -> Unit) {
+    val draft = remember { mutableStateListOf<Food>().apply { addAll(state.foods) } }
+    Popup(onDismiss = onDismiss, centered = false) {
+        PopupTitle("Quick foods", centered = false)
+        Text("Change a name or its protein. Clear the name to remove it.", style = T.body(13, C.Muted))
+        draft.forEachIndexed { i, f ->
+            key(i) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    InlineText(value = f.name, onChange = { n -> draft[i] = draft[i].copy(name = n) }, modifier = Modifier.weight(1f))
+                    InlineNumber(
+                        value = f.grams, unit = "g", accent = ProteinAccent, max = Limits.PROTEIN_MAX,
+                        onChange = { g -> draft[i] = draft[i].copy(grams = g) }, modifier = Modifier.width(86.dp)
+                    )
+                }
+            }
+        }
+        if (draft.size < 8) Pill("Add another food", ProteinAccent) { draft.add(Food("", 10)) }
+        PopupButton("Save", C.Orange, C.OrangeDark) {
+            val foods = draft.map { it.copy(name = it.name.trim()) }.filter { it.name.isNotEmpty() && it.grams > 0 }
+            update { it.copy(foods = foods) }
+            onDismiss()
+        }
+    }
+}
+
+// ---------------------------------------------------------------- shared
+
+private class LogRow(val entry: Entry, val text: String, val kcal: Boolean = false)
+
+/** Today's entries, newest first. Tap one to change or delete it. */
+@Composable
+private fun LogCard(rows: List<LogRow>, note: String, empty: String, onPick: (LogRow) -> Unit) {
+    Column(Modifier.fillMaxWidth().glass(CardShape).clip(CardShape).padding(bottom = 4.dp)) {
+        CardTitle("Today", note, Modifier.padding(start = 16.dp, end = 16.dp, top = 13.dp, bottom = 5.dp))
+        if (rows.isEmpty()) {
+            Text(empty, style = T.body(13, C.Muted), modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 2.dp, bottom = 12.dp))
+        }
+        rows.asReversed().forEachIndexed { i, r ->
+            key(r.entry.id, r.kcal) {
+                if (i > 0) HairLine(Modifier.padding(horizontal = 16.dp))
+                TapRow({ onPick(r) }, Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 16.dp), label = "Change this entry") {
+                    Text(clock12(r.entry.time), style = T.body(14, C.Muted), modifier = Modifier.weight(1f))
+                    Text(r.text, style = T.bold(15))
+                }
+            }
+        }
+    }
+}
+
+/** Change or delete one entry. [track] null means a calorie entry. */
+@Composable
+private fun EntryDialog(state: AppState, update: ((AppState) -> AppState) -> Unit, e: Entry, track: Track?, onDismiss: () -> Unit) {
+    fun change(f: (List<Entry>) -> List<Entry>) = update { s ->
+        when (track) {
+            Track.WATER -> s.copy(water = f(s.water))
+            null -> s.copy(kcal = f(s.kcal))
+            else -> s.copy(protein = f(s.protein))
+        }
+    }
+    val max = when (track) {
+        Track.WATER -> state.waterRoom + e.amount
+        null -> minOf(KCAL_ENTRY_MAX, (KCAL_DAY_MAX - state.kcalTotal).coerceAtLeast(0) + e.amount)
+        else -> state.proteinRoom + e.amount
+    }
+    AmountDialog(
+        title = "Change the ${clock12(e.time)} entry",
+        initial = e.amount,
+        unit = when (track) { Track.WATER -> "ml"; null -> "kcal"; else -> "g" },
+        accent = if (track == Track.WATER) WaterAccent else ProteinAccent,
+        confirmLabel = "Save",
+        max = max,
+        maxNote = "${fmt(max)} is the most that fits in today's limit.",
+        onDismiss = onDismiss,
+        onConfirm = { v ->
+            change { list -> list.map { if (it.id == e.id) it.copy(amount = v) else it } }
+            onDismiss()
+        },
+        onDelete = {
+            change { list -> list.filter { it.id != e.id } }
+            onDismiss()
+        }
+    )
+}
+
+/** Opens the goal, today's readings or the widget buttons when the rings or the number bar ask for it. */
+@Composable
+private fun EditRequests(state: AppState, update: ((AppState) -> AppState) -> Unit, track: Track, onAmounts: () -> Unit = {}) {
+    val isWater = track == Track.WATER
+    val accent = if (isWater) WaterAccent else ProteinAccent
+    var open by remember { mutableStateOf<EditAction?>(null) }
+    val request = TrackerEdits.request.value
+    LaunchedEffect(request) {
+        if (request != null && request.first == track) {
+            if (request.second == EditAction.AMOUNTS) onAmounts() else open = request.second
+            TrackerEdits.request.value = null
+        }
+    }
+    when (open) {
+        EditAction.GOAL -> AmountDialog(
+            title = if (isWater) "Daily water goal" else "Daily protein goal",
+            initial = if (isWater) state.waterGoal else state.proteinGoal,
+            unit = if (isWater) "ml" else "g", accent = accent, confirmLabel = "Save",
+            step = if (isWater) 250 else 5,
+            max = Limits.max(isWater),
+            maxNote = Limits.maxNote(isWater),
+            warning = { v -> Limits.goalWarning(isWater, v) },
+            onDismiss = { open = null },
+            onConfirm = { v ->
+                update { s -> if (isWater) s.copy(waterGoal = v) else s.copy(proteinGoal = v) }
+                open = null
+            }
+        )
+        EditAction.TODAY -> EditReadingDialog(
             isWater = isWater,
-            entries = entries,
-            onDismiss = { showEditAll = false },
+            entries = if (isWater) state.water else state.protein,
+            onDismiss = { open = null },
             onSave = { list ->
                 update { s -> if (isWater) s.copy(water = list) else s.copy(protein = list) }
-                showEditAll = false
+                open = null
             }
         )
+        EditAction.WIDGETS -> WidgetAmountsDialog(state, update, isWater, accent) { open = null }
+        else -> {}
     }
-    editEntry?.let { e ->
-        AmountDialog(
-            title = "Change the ${e.time} entry",
-            initial = e.amount, unit = unit, accent = accent, confirmLabel = "Save",
-            max = room + e.amount,
-            maxNote = "$dayMaxText is the most you can log in a day.",
-            onDismiss = { editEntry = null },
-            onConfirm = { v ->
-                update { s ->
-                    if (isWater) s.copy(water = s.water.map { if (it.id == e.id) it.copy(amount = v) else it })
-                    else s.copy(protein = s.protein.map { if (it.id == e.id) it.copy(amount = v) else it })
-                }
-                bump++
-                editEntry = null
-            },
-            onDelete = {
-                update { s ->
-                    if (isWater) s.copy(water = s.water.filter { it.id != e.id })
-                    else s.copy(protein = s.protein.filter { it.id != e.id })
-                }
-                editEntry = null
+}
+
+/** The two amounts on the home-screen widget's add buttons. */
+@Composable
+private fun WidgetAmountsDialog(state: AppState, update: ((AppState) -> AppState) -> Unit, isWater: Boolean, accent: Accent, onDismiss: () -> Unit) {
+    val list = if (isWater) state.waterQuick else state.proteinQuick
+    // The widget shows the first and third water amounts, and the first two protein ones.
+    val slots = (if (isWater) listOf(0, 2) else listOf(0, 1)).filter { it in list.indices }
+    val draft = remember { mutableStateListOf<Int>().apply { addAll(list) } }
+    Popup(onDismiss = onDismiss, centered = false) {
+        PopupTitle("Widget buttons", centered = false)
+        Text("What the add buttons on your home-screen widget add.", style = T.body(13, C.Muted))
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            slots.forEach { i ->
+                InlineNumber(
+                    value = draft[i], unit = if (isWater) "ml" else "g", accent = accent, max = Limits.max(isWater),
+                    onChange = { draft[i] = it }, modifier = Modifier.weight(1f)
+                )
             }
-        )
+        }
+        PopupButton("Save", accent.face, accent.edge) {
+            val saved = draft.toList()
+            update { if (isWater) it.copy(waterQuick = saved) else it.copy(proteinQuick = saved) }
+            onDismiss()
+        }
     }
 }
 
-@Composable
-private fun DoneBadge(fraction: Float) {
-    val text = if (fraction >= 1f) "Goal hit!" else "${(fraction * 100).toInt()}% done"
-    AnimatedContent(targetState = text, label = "badge") { t ->
-        Text(
-            t,
-            style = T.bold(13, C.GreenText),
-            modifier = Modifier
-                .background(C.GreenSoft, CircleShape)
-                .padding(horizontal = 10.dp, vertical = 5.dp)
-        )
-    }
-}
-
-@Composable
-private fun EntryChip(text: String, accent: Accent, onClick: () -> Unit) {
-    val appear = remember { Animatable(0.6f) }
-    LaunchedEffect(Unit) { appear.animateTo(1f, spring(dampingRatio = 0.45f, stiffness = Spring.StiffnessMedium)) }
-    Box(Modifier.graphicsLayer { scaleX = appear.value; scaleY = appear.value; alpha = ((appear.value - 0.6f) / 0.4f).coerceIn(0f, 1f) }) {
-        SquishButton(
-            onClick = onClick,
-            background = if (accent == WaterAccent) C.Faint else C.OrangeCard,
-            shape = RoundedCornerShape(10.dp),
-            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
-        ) { Text(text, style = T.body(13)) }
-    }
-}
-
-/** A small box for typing a number straight into a quick-add slot. */
+/** A small box for typing a number straight into an amount slot. */
 @Composable
 fun InlineNumber(value: Int, unit: String, accent: Accent, onChange: (Int) -> Unit, modifier: Modifier = Modifier, max: Int = 9999) {
     var text by remember(value) { mutableStateOf(if (value > 0) value.toString() else "") }
@@ -642,16 +829,6 @@ fun InlineText(value: String, onChange: (String) -> Unit, modifier: Modifier = M
     )
 }
 
-@Composable
-private fun EditTotalButton(accent: Accent, onClick: () -> Unit) {
-    Btn3D(
-        onClick = onClick,
-        face = C.Surface, edge = accent.line, border = accent.line,
-        fill = false, radius = 12.dp, depth = 4.dp,
-        contentPadding = PaddingValues(7.dp)
-    ) { LineIcon(Ic.PENCIL, accent.text, 18.dp) }
-}
-
 /** A small nudge that the next screen is one swipe away. */
 @Composable
 fun SwipeHint(text: String = "Swipe for diet", arrangement: Arrangement.Horizontal = Arrangement.End, modifier: Modifier = Modifier) {
@@ -670,96 +847,3 @@ fun SwipeHint(text: String = "Swipe for diet", arrangement: Arrangement.Horizont
     }
 }
 
-/** A pill that shares the row equally with its neighbours (rings view). */
-@Composable
-private fun WidePill(text: String, accent: Accent, modifier: Modifier, onClick: () -> Unit) {
-    SquishButton(
-        onClick = onClick,
-        background = accent.soft,
-        modifier = modifier,
-        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp)
-    ) {
-        Text(
-            text, style = T.bold(13, accent.text), maxLines = 1,
-            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-            modifier = Modifier.fillMaxWidth().align(Alignment.Center)
-        )
-    }
-}
-
-
-/**
- * Today's calories against the goal. Hold the bar to change the goal; "+ kcal" types calories
- * in by hand. Past the goal the bar and number turn red.
- */
-@Composable
-private fun CalorieBar(total: Int, goal: Int, onEditGoal: () -> Unit, onAdd: () -> Unit) {
-    val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
-    val over = total > goal
-    val fill by androidx.compose.animation.core.animateFloatAsState(
-        (total.toFloat() / maxOf(1, goal)).coerceIn(0f, 1f), tween(600), label = "kcal"
-    )
-    val barColor = if (over) C.Red else C.pickColor(0xFFD4A90F, 0xFFE8C547)
-    val shape = RoundedCornerShape(18.dp)
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .glass(shape)
-            .then(if (over) Modifier.border(1.dp, C.Red.copy(alpha = 0.45f), shape) else Modifier)
-            .padding(start = 14.dp, end = 10.dp, top = 12.dp, bottom = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp)
-    ) {
-        val barOrigin = remember { OriginHolder() }
-        Column(
-            Modifier
-                .weight(1f)
-                .trackOrigin(barOrigin)
-                .semantics { contentDescription = "Calories ${fmt(total)} of ${fmt(goal)}. Hold to change your goal." }
-                .pointerInput(Unit) {
-                    detectTapGestures(onLongPress = {
-                        haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
-                        // The goal pop-up grows out of the bar.
-                        PopupOrigin.mark(barOrigin.rect)
-                        onEditGoal()
-                    })
-                }
-        ) {
-            Row(verticalAlignment = Alignment.Bottom) {
-                Text("CALORIES", style = T.label(), modifier = Modifier.weight(1f).padding(bottom = 2.dp))
-                Text(fmt(total), style = T.bold(16, if (over) C.Red else C.Ink))
-                Text(" / ${fmt(goal)} kcal", style = T.body(12, C.Muted), modifier = Modifier.padding(bottom = 1.dp))
-            }
-            Spacer(Modifier.height(8.dp))
-            Box(
-                Modifier
-                    .fillMaxWidth()
-                    .height(8.dp)
-                    .background(C.Grey, CircleShape)
-            ) {
-                Box(
-                    Modifier
-                        .fillMaxWidth(fill)
-                        .fillMaxHeight()
-                        .background(barColor, CircleShape)
-                )
-            }
-            Spacer(Modifier.height(6.dp))
-            Row {
-                Text("Hold the bar to change your goal", style = T.body(11, C.GreyText), modifier = Modifier.weight(1f), maxLines = 1)
-                Text(
-                    if (over) "${fmt(total - goal)} kcal over" else "${fmt(goal - total)} kcal left",
-                    style = if (over) T.bold(11, C.Red) else T.body(11, C.Muted),
-                    maxLines = 1
-                )
-            }
-        }
-        SquishButton(
-            onClick = onAdd,
-            background = C.Surface,
-            shape = RoundedCornerShape(12.dp),
-            borderColor = C.Line,
-            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
-        ) { Text("+ kcal", style = T.bold(13)) }
-    }
-}

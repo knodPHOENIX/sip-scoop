@@ -12,8 +12,13 @@ import android.hardware.SensorManager
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
+import android.provider.Settings
 import androidx.core.content.ContextCompat
 import com.sipscoop.app.data.Store
+import com.sipscoop.app.data.AppState
+import com.sipscoop.app.data.StepLog
+import com.sipscoop.app.data.withRecorded
 import com.sipscoop.app.data.withStepReading
 import com.sipscoop.app.widget.WidgetSync
 
@@ -80,16 +85,37 @@ object StepSensor {
         handler.postDelayed({ finish(null) }, timeoutMs)
     }
 
+    /** Counts how often the phone has started, so a restart is noticed for certain. */
+    private fun bootNumber(context: Context): Int =
+        runCatching { Settings.Global.getInt(context.contentResolver, Settings.Global.BOOT_COUNT, 0) }.getOrDefault(0)
+
+    /** [state] with a new counter reading worked in. */
+    fun apply(context: Context, state: AppState, total: Long): AppState {
+        val now = System.currentTimeMillis()
+        return state.withStepReading(total, now, bootNumber(context), now - SystemClock.elapsedRealtime())
+    }
+
+    /** [state] with holes filled from the phone's own step record, and the hours and walks set right. */
+    fun apply(context: Context, state: AppState, recorded: StepRecorder.Recorded): AppState {
+        val zone = java.time.ZoneId.systemDefault()
+        val fineFrom = com.sipscoop.app.data.dayStart(java.time.LocalDate.now().minusDays(1), zone)
+        StepLog.applyRecorded(context, recorded)
+        return state.withRecorded(recorded.all(fineFrom), recorded.since)
+    }
+
     /** Reads the counter in the background and saves today's steps. */
     fun snapshot(context: Context, then: () -> Unit = {}) {
         val app = context.applicationContext
         readOnce(app) { total ->
-            val state = if (total != null) Store.update(app) { it.withStepReading(total) } else Store.load(app)
+            val counted = if (total != null) Store.update(app) { apply(app, it, total) } else Store.load(app)
             // Logs the new steps by hour and closes a walk that has ended.
-            com.sipscoop.app.data.StepLog.sync(app, state)
-            if (total != null) WidgetSync.refreshAll(app)
-            com.sipscoop.app.notify.StepNotification.update(app, state, force = true)
-            then()
+            StepLog.sync(app, counted)
+            StepRecorder.read(app, counted) { recorded ->
+                val state = if (recorded != null) Store.update(app) { apply(app, it, recorded) } else counted
+                if (total != null || recorded != null) WidgetSync.refreshAll(app)
+                com.sipscoop.app.notify.StepNotification.update(app, state, force = true)
+                then()
+            }
         }
     }
 }

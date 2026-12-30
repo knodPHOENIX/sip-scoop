@@ -53,13 +53,6 @@ import kotlinx.coroutines.delay
 
 private val Glide = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)
 
-/** Soft background tint for the rings view, following the swipe. */
-fun ringsTint(position: Float): Color {
-    val p = position.coerceIn(0f, 2f)
-    return if (p <= 1f) androidx.compose.ui.graphics.lerp(C.TintSteps, C.TintWater, p)
-    else androidx.compose.ui.graphics.lerp(C.TintWater, C.TintProtein, p - 1f)
-}
-
 internal fun AppState.fraction(i: Int, stepsOn: Boolean): Float {
     val track = Track.entries[i]
     if (track == Track.STEPS && !stepsOn) return 0f
@@ -69,11 +62,11 @@ internal fun AppState.fraction(i: Int, stepsOn: Boolean): Float {
 /**
  * One set of three rings for steps (outside), water and protein (inside).
  * The ring for the page you're on is thick and bright, the other two are faded; it glides
- * as you swipe. Tap a ring to jump to its page.
+ * as you swipe. Tap a ring to jump to its page, or the number in the middle to change its goal.
  * The rings fill up from empty every time this view appears.
  */
 @Composable
-fun SharedRings(state: AppState, position: Float, stepsOn: Boolean, onPick: (Int) -> Unit, modifier: Modifier = Modifier) {
+fun SharedRings(state: AppState, position: Float, stepsOn: Boolean, onPick: (Int) -> Unit, modifier: Modifier = Modifier, onCentre: (Int, androidx.compose.ui.geometry.Rect) -> Unit = { _, _ -> }) {
     val colors = listOf(C.Gold, C.Blue, C.Orange)
     val tracks = listOf(C.GoldTrack, C.RingTrackWater, C.RingTrackProtein)
     val radius = listOf(0.441f, 0.339f, 0.237f)
@@ -91,13 +84,17 @@ fun SharedRings(state: AppState, position: Float, stepsOn: Boolean, onPick: (Int
 
     val current = position.coerceIn(0f, 2f).let { kotlin.math.round(it).toInt() }
     val ringView = androidx.compose.ui.platform.LocalView.current
+    val centre = remember { OriginHolder() }
+    var centreInRoot by remember { mutableStateOf(androidx.compose.ui.geometry.Rect.Zero) }
+    val nowOn = androidx.compose.runtime.rememberUpdatedState(current)
+    val tapCentre = androidx.compose.runtime.rememberUpdatedState(onCentre)
 
     Box(
         modifier
             .onGloballyPositioned { Intro.ringBounds.value = it.boundsInRoot() }
             // Hidden while the opening animation draws its own rings on top.
             .graphicsLayer { alpha = if (Intro.handedOver.value) 1f else 0f }
-            .semantics { contentDescription = "Progress rings. Tap a ring to open steps, water or diet." },
+            .semantics { contentDescription = "Progress rings. Tap a ring to open steps, water or diet, or the number to change the goal." },
         contentAlignment = Alignment.Center
     ) {
         Canvas(
@@ -110,6 +107,12 @@ fun SharedRings(state: AppState, position: Float, stepsOn: Boolean, onPick: (Int
                         val side = minOf(size.width, size.height).toFloat()
                         // A touch area a bit wider than the visible ring, so it's easy to hit.
                         val reach = side * 0.06f + 8.dp.toPx()
+                        if (dist < side * 0.17f) {
+                            Haptics.tap(ringView)
+                            PopupOrigin.mark(centre.rect)
+                            tapCentre.value(nowOn.value, centreInRoot)
+                            return@detectTapGestures
+                        }
                         val hit = radius.indices.minByOrNull { abs(dist - radius[it] * side) }
                         if (hit != null && abs(dist - radius[hit] * side) <= reach) { Haptics.tap(ringView); onPick(hit) }
                     }
@@ -132,7 +135,13 @@ fun SharedRings(state: AppState, position: Float, stepsOn: Boolean, onPick: (Int
             }
         }
         // Centre text lives inside the innermost ring only.
-        Box(Modifier.size(80.dp), contentAlignment = Alignment.Center) {
+        Box(
+            Modifier
+                .size(80.dp)
+                .trackOrigin(centre)
+                .onGloballyPositioned { centreInRoot = it.boundsInRoot() },
+            contentAlignment = Alignment.Center
+        ) {
             AnimatedContent(
                 targetState = current,
                 transitionSpec = { (fadeIn(tween(250)) + scaleIn(tween(250), 0.92f)) togetherWith fadeOut(tween(150)) },
@@ -147,68 +156,6 @@ fun SharedRings(state: AppState, position: Float, stepsOn: Boolean, onPick: (Int
                     Text(value, style = T.display(23, color), maxLines = 1, textAlign = TextAlign.Center)
                     Text(of, style = T.bold(11, C.Muted), maxLines = 1, textAlign = TextAlign.Center)
                 }
-            }
-        }
-    }
-}
-
-/** Today's numbers under the rings, each in its own colour: 6,240 · 1,750 ml · 84 g. Tap to jump. */
-@Composable
-fun RingChips(
-    state: AppState,
-    position: Float,
-    stepsOn: Boolean,
-    onHold: (Int, androidx.compose.ui.geometry.Rect) -> Unit = { _, _ -> },
-    onPick: (Int) -> Unit
-) {
-    val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
-    val view = androidx.compose.ui.platform.LocalView.current
-    val current = kotlin.math.round(position.coerceIn(0f, 2f)).toInt()
-    val names = listOf("Steps", "Water", "Protein")
-    val dots = listOf(C.Gold, C.Blue, C.Orange)
-    val accents = listOf(StepAccent, WaterAccent, ProteinAccent)
-    val values = listOf(
-        if (stepsOn) fmt(state.steps) else "–",
-        "${fmt(state.waterTotal)} ml",
-        "${state.proteinTotal} g"
-    )
-    Row(
-        Modifier.fillMaxWidth().padding(horizontal = 16.dp),
-        horizontalArrangement = Arrangement.spacedBy(6.dp)
-    ) {
-        names.forEachIndexed { i, name ->
-            val on = i == current
-            // The chip of the page you're on is a little brighter.
-            val strength by animateFloatAsState(if (on) 1f else 0f, tween(300), label = "chipOn")
-            var bounds by remember { mutableStateOf(androidx.compose.ui.geometry.Rect.Zero) }
-            Row(
-                Modifier
-                    .weight(1f)
-                    .onGloballyPositioned { bounds = it.boundsInRoot() }
-                    .semantics { contentDescription = if (i == 0) "$name ${values[i]}" else "$name ${values[i]}. Hold to edit." }
-                    .glass(CircleShape, tint = accents[i].face)
-                    .border(1.dp, dots[i].copy(alpha = 0.28f + 0.42f * strength), CircleShape)
-                    .background(accents[i].face.copy(alpha = 0.10f * strength), CircleShape)
-                    .clip(CircleShape)
-                    .pointerInput(i) {
-                        detectTapGestures(
-                            onTap = { Haptics.tap(view); onPick(i) },
-                            // Water and protein: hold to open their edits (the chip grows open).
-                            onLongPress = {
-                                if (i > 0) {
-                                    haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
-                                    onHold(i, bounds)
-                                }
-                            }
-                        )
-                    }
-                    .padding(horizontal = 6.dp, vertical = 7.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally)
-            ) {
-                Box(Modifier.size(7.dp).background(dots[i], CircleShape))
-                Text(values[i], style = T.bold(13, accents[i].text), maxLines = 1, softWrap = false)
-                if (i > 0) LineIcon(Ic.PENCIL, accents[i].text.copy(alpha = 0.75f), 11.dp, 2f)
             }
         }
     }

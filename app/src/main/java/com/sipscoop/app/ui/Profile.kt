@@ -79,9 +79,14 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.unit.sp
 import com.sipscoop.app.data.AVATAR_IDS
 import com.sipscoop.app.data.AppState
+import com.sipscoop.app.data.HEIGHT_RANGE
+import com.sipscoop.app.data.WEIGHT_RANGE
 import com.sipscoop.app.data.DayRecord
 import com.sipscoop.app.data.resetToday
 import com.sipscoop.app.notify.shareApp
@@ -353,8 +358,8 @@ fun ProfileScreen(
         EditProfileDialog(
             state = state,
             onDismiss = { showEdit = false },
-            onSave = { name, avatar ->
-                update { it.copy(name = name, avatar = avatar) }
+            onSave = { name, avatar, height, weight ->
+                update { it.copy(name = name, avatar = avatar, heightCm = height, weightKg = weight) }
                 showEdit = false
             }
         )
@@ -480,61 +485,22 @@ fun AppearanceScreen(
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
         TopBar("Appearance", onBack)
-        Text("Choose how Sip & Scoop looks.", style = T.body(15, C.Muted))
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            listOf("light", "dark", "system").forEach { mode ->
-                ThemeCard(mode, state.themeMode == mode, Modifier.weight(1f)) { update { it.copy(themeMode = mode) } }
-            }
-        }
-        NoteBox(
-            "\"Same as phone\" follows your phone's dark mode setting. Home-screen widgets always follow the phone.",
-            warning = false
-        )
-
-        SectionLabel("Tracker view")
-        Column(
-            Modifier
-                .fillMaxWidth()
-                .glass(RoundedCornerShape(20.dp))
-                .padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
+        SectionLabel("Theme")
+        Row(
+            Modifier.fillMaxWidth().glass(CardShape).padding(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
         ) {
-            val rings = state.ringsView
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                ViewCard("Classic", "Glass, bar and ring", !rings, Modifier.weight(1f), { ClassicPreview() }) {
-                    update { it.copy(ringsView = false) }
-                }
-                ViewCard("Rings", "All three at a glance", rings, Modifier.weight(1f), { RingsPreview() }) {
-                    update { it.copy(ringsView = true) }
-                }
-            }
-            Row(
-                Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                val classicColor by animateColorAsState(if (!rings) C.Ink else C.Muted, tween(250), label = "classicLbl")
-                val ringsColor by animateColorAsState(if (rings) C.Ink else C.Muted, tween(250), label = "ringsLbl")
-                Text("Classic", style = T.bold(15, classicColor))
-                ViewSwitch(rings) { on -> update { it.copy(ringsView = on) } }
-                Text("Rings", style = T.bold(15, ringsColor))
-            }
-            AnimatedContent(targetState = rings, label = "viewNote") { r ->
-                Text(
-                    if (r) "One set of rings for steps, water and protein. Swipe and the colours follow the ring you are on."
-                    else "Each tracker has its own picture: a ring for steps, a glass for water and a bar for protein.",
-                    style = T.body(13, C.Muted),
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier.fillMaxWidth()
-                )
+            listOf("light", "dark", "system").forEach { mode ->
+                ThemeChoice(mode, state.themeMode == mode, Modifier.weight(1f)) { update { it.copy(themeMode = mode) } }
             }
         }
+        Text("Home-screen widgets always follow your phone.", style = T.body(12, C.Muted), modifier = Modifier.padding(start = 4.dp))
 
-        SectionLabel("Text size")
+        SectionLabel("Text")
         TextSizeCard(state, update)
         Text(
             "Changes every screen and pop-up in the app. Widgets and notifications follow the phone.",
-            style = T.body(12, C.Muted), textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth()
+            style = T.body(12, C.Muted), modifier = Modifier.padding(start = 4.dp)
         )
     }
 }
@@ -652,141 +618,57 @@ private fun TextSizeCard(state: AppState, update: ((AppState) -> AppState) -> Un
     }
 }
 
-/** A big, easy switch: knob on the left = Classic, on the right = Rings. */
+/** A small picture of the app in one theme; the chosen one sits in a tinted key. */
 @Composable
-private fun ViewSwitch(on: Boolean, onChange: (Boolean) -> Unit) {
-    val track by animateColorAsState(if (on) C.Blue else C.Line, tween(250), label = "viewTrack")
-    val knob by animateDpAsState(if (on) 31.dp else 3.dp, spring(dampingRatio = 0.55f, stiffness = Spring.StiffnessMedium), label = "viewKnob")
-    Box(
-        Modifier
-            .size(64.dp, 36.dp)
-            .background(track, CircleShape)
-            .toggleable(value = on, role = androidx.compose.ui.semantics.Role.Switch, onValueChange = onChange)
-            .semantics { contentDescription = "Rings view" }
-    ) {
-        Box(
-            Modifier
-                .offset(x = knob, y = 4.dp)
-                .size(28.dp)
-                .shadow(2.dp, CircleShape)
-                .background(Color.White, CircleShape)
-        )
-    }
-}
-
-@Composable
-private fun ViewCard(
-    title: String,
-    sub: String,
-    selected: Boolean,
-    modifier: Modifier,
-    preview: @Composable () -> Unit,
-    onClick: () -> Unit
-) {
-    val border by animateColorAsState(if (selected) C.Blue else C.Line, tween(220), label = "viewBorder")
-    val bg by animateColorAsState(if (selected) C.BlueCard else C.Surface, tween(220), label = "viewBg")
+private fun ThemeChoice(mode: String, selected: Boolean, modifier: Modifier, onClick: () -> Unit) {
+    val key by animateColorAsState(if (selected) C.Blue.copy(alpha = 0.18f) else C.Blue.copy(alpha = 0f), tween(220), label = "themeKey")
+    val shape = RoundedCornerShape(16.dp)
+    val view = androidx.compose.ui.platform.LocalView.current
     Column(
         modifier
-            .glass(RoundedCornerShape(16.dp), tint = if (selected) C.Blue else null)
-            .then(if (selected) Modifier.border(1.5.dp, border, RoundedCornerShape(16.dp)) else Modifier)
-            .clickable(onClick = onClick)
-            .padding(vertical = 10.dp, horizontal = 6.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(5.dp)
-    ) {
-        Box(Modifier.size(96.dp, 70.dp)) { preview() }
-        Text(title, style = T.bold(14, if (selected) C.Ink else C.Muted))
-        Text(sub, style = T.body(11, C.Muted), maxLines = 1)
-    }
-}
-
-@Composable
-fun ClassicPreview() {
-    val glass = C.Glass
-    val glassLine = C.Line
-    val oCard = C.OrangeSoft
-    val gCard = C.GoldSoft
-    Canvas(Modifier.fillMaxSize()) {
-        inViewBox(0f, 0f, 96f, 70f) {
-            val cup = svg("M10 8 H40 L36 60 H14 Z")
-            drawPath(cup, glass)
-            drawPath(svg("M11.5 30 C18 27 24 33 30 30 S38 27 39 30 L36.6 58.5 H13.4 Z"), C.Blue)
-            drawPath(cup, glassLine, style = Stroke(2.4f, join = androidx.compose.ui.graphics.StrokeJoin.Round))
-            drawRoundRect(oCard, Offset(50f, 14f), Size(38f, 16f), androidx.compose.ui.geometry.CornerRadius(6f))
-            drawRoundRect(C.Orange, Offset(54f, 19f), Size(22f, 6f), androidx.compose.ui.geometry.CornerRadius(3f))
-            drawRoundRect(gCard, Offset(50f, 38f), Size(38f, 16f), androidx.compose.ui.geometry.CornerRadius(6f))
-            drawRoundRect(C.Gold, Offset(54f, 43f), Size(28f, 6f), androidx.compose.ui.geometry.CornerRadius(3f))
-        }
-    }
-}
-
-@Composable
-fun RingsPreview() {
-    val tracks = listOf(C.GoldTrack, C.RingTrackWater, C.RingTrackProtein)
-    val colors = listOf(C.Gold, C.Blue, C.Orange)
-    val radii = listOf(30f, 21f, 12f)
-    val amounts = listOf(0.78f, 0.58f, 0.70f)
-    Canvas(Modifier.fillMaxSize()) {
-        inViewBox(0f, 0f, 96f, 70f) {
-            for (i in 0..2) {
-                val r = radii[i]
-                val tl = Offset(48f - r, 35f - r)
-                val sz = Size(r * 2, r * 2)
-                drawArc(tracks[i], 0f, 360f, false, tl, sz, style = Stroke(7f))
-                drawArc(colors[i], -90f, 360f * amounts[i], false, tl, sz, style = Stroke(7f, cap = StrokeCap.Round))
-            }
-        }
-    }
-}
-
-@Composable
-private fun ThemeCard(mode: String, selected: Boolean, modifier: Modifier, onClick: () -> Unit) {
-    val border by animateColorAsState(if (selected) C.Blue else C.Line, tween(220), label = "themeBorder")
-    val scale by animateFloatAsState(if (selected) 1f else 0.97f, spring(dampingRatio = 0.55f, stiffness = Spring.StiffnessMedium), label = "themeScale")
-    Column(
-        modifier
-            .graphicsLayer { scaleX = scale; scaleY = scale }
-            .glass(RoundedCornerShape(18.dp))
-            .border(if (selected) 3.dp else 2.dp, border, RoundedCornerShape(18.dp))
-            .clickable(onClick = onClick)
-            .padding(10.dp),
+            .clip(shape)
+            .background(key)
+            .clickable(role = androidx.compose.ui.semantics.Role.RadioButton) { Haptics.tap(view); onClick() }
+            .semantics { this.selected = selected }
+            .padding(8.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        Canvas(Modifier.fillMaxWidth().height(110.dp)) {
-            fun phone(bg: Color, card: Color, line: Color, left: Float, right: Float) {
-                val r = androidx.compose.ui.geometry.CornerRadius(10.dp.toPx())
-                clipRect(left, 0f, right, size.height) {
-                    drawRoundRect(bg, size = size, cornerRadius = r)
-                    val pad = 8.dp.toPx()
-                    drawRoundRect(line, topLeft = Offset(pad, pad), size = androidx.compose.ui.geometry.Size(size.width * 0.5f, 6.dp.toPx()), cornerRadius = androidx.compose.ui.geometry.CornerRadius(3.dp.toPx()))
-                    drawRoundRect(card, topLeft = Offset(pad, pad + 14.dp.toPx()), size = androidx.compose.ui.geometry.Size(size.width - pad * 2, 34.dp.toPx()), cornerRadius = androidx.compose.ui.geometry.CornerRadius(6.dp.toPx()))
-                    drawRoundRect(C.Blue, topLeft = Offset(pad, size.height - pad - 20.dp.toPx()), size = androidx.compose.ui.geometry.Size((size.width - pad * 3) / 2, 20.dp.toPx()), cornerRadius = androidx.compose.ui.geometry.CornerRadius(6.dp.toPx()))
-                    drawRoundRect(C.Orange, topLeft = Offset(pad * 2 + (size.width - pad * 3) / 2, size.height - pad - 20.dp.toPx()), size = androidx.compose.ui.geometry.Size((size.width - pad * 3) / 2, 20.dp.toPx()), cornerRadius = androidx.compose.ui.geometry.CornerRadius(6.dp.toPx()))
+        Canvas(Modifier.fillMaxWidth().height(104.dp)) {
+            fun page(bg: Color, line: Color) {
+                drawRoundRect(bg, cornerRadius = androidx.compose.ui.geometry.CornerRadius(12.dp.toPx()))
+                val c = Offset(size.width / 2f, size.height * 0.36f)
+                listOf(Triple(23f, Color(0xFFF5B940), 1f), Triple(16f, Color(0xFF4EA8FF), 0.55f), Triple(9f, Color(0xFFFF7A45), 0.66f)).forEach { (radius, color, amount) ->
+                    val rad = radius.dp.toPx()
+                    drawArc(
+                        color, -90f, 360f * amount, false, Offset(c.x - rad, c.y - rad), Size(rad * 2, rad * 2),
+                        style = Stroke(4.dp.toPx(), cap = StrokeCap.Round)
+                    )
+                }
+                listOf(0.64f to 0.72f, 0.45f to 0.87f).forEach { (w, y) ->
+                    drawRoundRect(
+                        line, Offset(size.width * (1f - w) / 2f, size.height * y - 3.dp.toPx()), Size(size.width * w, 6.dp.toPx()),
+                        androidx.compose.ui.geometry.CornerRadius(3.dp.toPx())
+                    )
                 }
             }
-            val light = Triple(Color(0xFFFFFFFF), Color(0xFFF4F5F7), Color(0xFFE3E6EA))
-            val dark = Triple(Color(0xFF0B0D10), Color(0xFF15181D), Color(0xFF2A2F37))
+            val light = Color(0xFFF4F6F9) to Color(0xFFD3D9E1)
+            val dark = Color(0xFF14171C) to Color(0xFF343A44)
             when (mode) {
-                "light" -> phone(light.first, light.second, light.third, 0f, size.width)
-                "dark" -> phone(dark.first, dark.second, dark.third, 0f, size.width)
+                "light" -> page(light.first, light.second)
+                "dark" -> page(dark.first, dark.second)
                 else -> {
-                    phone(light.first, light.second, light.third, 0f, size.width / 2f)
-                    phone(dark.first, dark.second, dark.third, size.width / 2f, size.width)
+                    page(light.first, light.second)
+                    // The dark half, cut on the diagonal.
+                    val half = androidx.compose.ui.graphics.Path().apply {
+                        moveTo(size.width, 0f); lineTo(size.width, size.height); lineTo(0f, size.height); close()
+                    }
+                    clipPath(half) { page(dark.first, dark.second) }
                 }
             }
-            drawRoundRect(Color(0x33000000), size = size, cornerRadius = androidx.compose.ui.geometry.CornerRadius(10.dp.toPx()), style = androidx.compose.ui.graphics.drawscope.Stroke(1.dp.toPx()))
+            drawRoundRect(C.Line, cornerRadius = androidx.compose.ui.geometry.CornerRadius(12.dp.toPx()), style = Stroke(1.dp.toPx()))
         }
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            Box(
-                Modifier
-                    .size(18.dp)
-                    .border(1.dp, if (selected) C.Blue else C.Line, CircleShape)
-                    .padding(4.dp)
-                    .background(if (selected) C.Blue else Color.Transparent, CircleShape)
-            )
-            Text(themeLabel(mode).replace("Same as phone", "System"), style = T.bold(14, if (selected) C.Ink else C.Muted))
-        }
+        Text(themeLabel(mode), style = T.bold(13, if (selected) C.BlueDark else C.Ink), maxLines = 1, softWrap = false)
     }
 }
 
@@ -1205,11 +1087,16 @@ fun emailSupport(context: android.content.Context): Boolean {
 
 /** Opens from a tap on the profile picture: pick a character and change the name in one place. */
 @Composable
-fun EditProfileDialog(state: AppState, onDismiss: () -> Unit, onSave: (String, String) -> Unit) {
+fun EditProfileDialog(state: AppState, onDismiss: () -> Unit, onSave: (String, String, Int, Int) -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var name by remember { mutableStateOf(state.name) }
     var pick by remember { mutableStateOf(state.avatar) }
+    var height by remember { mutableStateOf(if (state.heightCm > 0) state.heightCm.toString() else "") }
+    var weight by remember { mutableStateOf(if (state.weightKg > 0) state.weightKg.toString() else "") }
+    // Both may stay empty; a typed number must make sense.
+    val heightOk = height.isEmpty() || height.toIntOrNull() in HEIGHT_RANGE
+    val weightOk = weight.isEmpty() || weight.toIntOrNull() in WEIGHT_RANGE
     var hasPending by remember { mutableStateOf(false) }
     var loading by remember { mutableStateOf(false) }
     val hasSaved = remember(ProfilePhoto.version.intValue) { ProfilePhoto.hasSaved(context) }
@@ -1232,7 +1119,7 @@ fun EditProfileDialog(state: AppState, onDismiss: () -> Unit, onSave: (String, S
         ProfilePhoto.discardPending(context)
         onDismiss()
     }
-    val ok = name.isNotBlank() && !loading
+    val ok = name.isNotBlank() && !loading && heightOk && weightOk
     Popup(onDismiss = close) {
         Box(
             Modifier
@@ -1321,6 +1208,21 @@ fun EditProfileDialog(state: AppState, onDismiss: () -> Unit, onSave: (String, S
             }
             Text("Your photo is cropped to a circle and stays on this phone only.", style = T.body(12, C.Muted))
         }
+        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("Height and weight (optional)", style = T.bold(13, C.Muted))
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                NumberField(height, { height = it.take(3) }, "Height", "cm", WaterAccent, Modifier.weight(1f))
+                NumberField(weight, { weight = it.take(3) }, "Weight", "kg", WaterAccent, Modifier.weight(1f))
+            }
+            if (!heightOk || !weightOk) {
+                NoteBox(
+                    if (!heightOk) "Height should be ${HEIGHT_RANGE.first} to ${HEIGHT_RANGE.last} cm."
+                    else "Weight should be ${WEIGHT_RANGE.first} to ${WEIGHT_RANGE.last} kg.",
+                    warning = true
+                )
+            }
+            Text("Only used to work out your distance and calories burned. It stays on this phone.", style = T.body(12, C.Muted))
+        }
         PopupButton("Save", C.Blue, C.BlueEdge, enabled = ok) {
             if (ok) {
                 val chosen = if (pick == PHOTO_PENDING_ID) {
@@ -1330,7 +1232,7 @@ fun EditProfileDialog(state: AppState, onDismiss: () -> Unit, onSave: (String, S
                     ProfilePhoto.discardPending(context)
                     pick
                 }
-                onSave(name.trim(), chosen)
+                onSave(name.trim(), chosen, height.toIntOrNull() ?: 0, weight.toIntOrNull() ?: 0)
             }
         }
     }

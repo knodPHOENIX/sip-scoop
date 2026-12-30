@@ -28,13 +28,13 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
 
 /** The app version (versionCode) whose "What's new" pop-up is shown once after updating. */
-const val WHATS_NEW_VERSION = 23
+const val WHATS_NEW_VERSION = 26
 
 /** How long the pop-up stays before it can be closed, so it gets read. */
 private const val READ_SECONDS = 5
 
 /**
- * "What's new" in 2.1, shown once after updating. For the first 5 seconds it can't be
+ * "What's new" in 3.0, shown once after updating. For the first 5 seconds it can't be
  * closed (a countdown runs in the corner); then the cross and "Keep tracking" appear.
  */
 @Composable
@@ -71,19 +71,16 @@ fun WhatsNewDialog(onDone: () -> Unit) {
             }
         }
     ) {
-        Text("VERSION 2.1", style = T.label(C.BlueDark))
+        Text("VERSION 3.0", style = T.label(C.BlueDark))
         Text("What's new", style = T.display(24))
         Column(Modifier.padding(top = 4.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-            NewItem(1, C.Gold, C.GoldText, "Smoother rings", "All three rings stay visible; the one you're on grows a little broader as you swipe.")
-            NewItem(2, C.Blue, C.BlueDark, "Real numbers up front", "The chips under the rings show today's steps, water and protein instead of percentages.")
-            NewItem(3, C.Orange, C.OrangeText, "New calorie tracker", "Now on the Diet page. Food from search adds its calories; tap + kcal to type your own.")
-            NewItem(
-                4, C.pickColor(0xFF8A5CF6, 0xFFB48CFF), C.pickColor(0xFF6D3FD6, 0xFFC9ABFF),
-                "Detailed graph view", "Tap any graph to expand it: every day, week, month or year, with your averages and best days."
-            )
+            NewItem(1, C.Blue, C.BlueDark, "A calmer look", "Fewer buttons and clear cards. Rings is now the only view.")
+            NewItem(2, C.Gold, C.GoldText, "More accurate steps", "Your phone's own step record now fills the gaps when the app was closed or the phone restarted.")
+            NewItem(3, C.Blue, C.BlueDark, "Slide to add water", "Tap + to add. Slide it to change the amount, or tap the bar beside it to type one.")
+            NewItem(4, C.Orange, C.OrangeText, "One bar for food", "Search, quick foods, protein or calories: all from \"Add food or protein\".")
         }
         Text(
-            "Tip: hold the calorie bar to change your daily goal.",
+            "Tap the number inside the rings to change a goal. Hold the water or diet number below them for more edits. Add your height and weight in Profile for better distance and calories.",
             style = T.body(13, C.Muted),
             modifier = Modifier
                 .fillMaxWidth()

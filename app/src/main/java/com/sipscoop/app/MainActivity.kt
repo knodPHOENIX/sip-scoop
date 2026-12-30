@@ -22,8 +22,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.sipscoop.app.data.AppState
 import com.sipscoop.app.data.Store
-import com.sipscoop.app.data.withStepReading
 import com.sipscoop.app.data.withinDailyLimits
+import com.sipscoop.app.data.stepsCounted
+import com.sipscoop.app.steps.StepRecorder
 import com.sipscoop.app.steps.StepSensor
 import com.sipscoop.app.steps.StepStatus
 import java.time.LocalDate
@@ -50,6 +51,7 @@ class MainActivity : ComponentActivity() {
         registerForActivityResult(ActivityResultContracts.RequestPermission()) {
             stepStatus = StepSensor.status(this)
             startSteps()
+            StepRecorder.start(this)
         }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -79,11 +81,15 @@ class MainActivity : ComponentActivity() {
         applyTheme(appState)
         stepStatus = StepSensor.status(this)
         startSteps()
+        // Give the step counter a moment to report first, then fill any holes from the phone's record.
+        stepHandler.removeCallbacksAndMessages(null)
+        stepHandler.postDelayed({ checkRecord() }, 2500)
         // Shows or hides the steps notification if a permission or setting changed meanwhile.
         com.sipscoop.app.notify.StepNotification.update(this, appState, force = true)
     }
 
     override fun onPause() {
+        stepHandler.removeCallbacksAndMessages(null)
         stopSteps()
         Store.save(this, appState)
         com.sipscoop.app.data.StepLog.sync(this, appState)
@@ -96,6 +102,28 @@ class MainActivity : ComponentActivity() {
     /** Steps from the step detector since the step counter last reported (shown right away). */
     private var liveExtra = 0
     private var counterSteps = -1
+    private val stepHandler = android.os.Handler(android.os.Looper.getMainLooper())
+
+    /** Fills holes in today's (and past days') steps from the phone's own record, then again now and then. */
+    private fun checkRecord() {
+        if (stepStatus != StepStatus.ON) return
+        StepRecorder.read(this, appState) { recorded ->
+            if (recorded != null && stepListener != null && appState.date == LocalDate.now().toString()) {
+                val before = appState
+                val next = StepSensor.apply(this, before, recorded)
+                if (next != before) {
+                    appState = next
+                    counterSteps = next.stepsCounted
+                    liveExtra = 0
+                    Store.save(this, next)
+                    com.sipscoop.app.data.StepLog.sync(this, next)
+                    WidgetSync.refreshAll(this)
+                    com.sipscoop.app.notify.StepNotification.update(this, next, force = true)
+                }
+            }
+            if (stepListener != null) stepHandler.postDelayed({ checkRecord() }, 5 * 60_000L)
+        }
+    }
 
     private fun startSteps() {
         if (stepListener != null || stepStatus != StepStatus.ON) return
@@ -148,7 +176,7 @@ class MainActivity : ComponentActivity() {
         val before = appState
         // The counter is the real count; drop the live extras it now includes.
         liveExtra = 0
-        var next = before.withStepReading(total)
+        var next = StepSensor.apply(this, before, total)
         counterSteps = next.steps
         // Never step backwards on screen if the detector ran slightly ahead of the counter.
         if (next.steps < before.steps && next.stepBase == before.stepBase && next.stepPrior == before.stepPrior) {
@@ -196,6 +224,7 @@ class MainActivity : ComponentActivity() {
             Store.clear(this)
             com.sipscoop.app.ui.ProfilePhoto.clear(this)
             com.sipscoop.app.data.StepLog.clear(this)
+            StepRecorder.clear(this)
         }
         Store.save(this, next)
         applyTheme(next)

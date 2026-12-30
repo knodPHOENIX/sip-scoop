@@ -2,13 +2,10 @@ package com.sipscoop.app.data
 
 import android.content.ContentValues
 import android.content.Context
+import com.sipscoop.app.steps.StepRecorder
 import java.time.LocalDate
 import java.time.LocalDateTime
 
-/** One stretch of walking: minutes after midnight, so 7:10 AM is 430. */
-data class Walk(val startMin: Int, val endMin: Int, val steps: Int) {
-    val minutes: Int get() = maxOf(1, endMin - startMin)
-}
 
 /**
  * Keeps a log of when steps happened: steps per hour, and walks of 500+ steps in a row.
@@ -25,6 +22,62 @@ object StepLog {
     private const val LONG_GAP_MIN = 30
 
     private const val PREFS = "step_log"
+
+    /** Goes up when recorded hours or walks were set right, so an open screen reads them again. */
+    val revision = androidx.compose.runtime.mutableIntStateOf(0)
+
+    /**
+     * Replaces the estimated hours and walks of today and yesterday with the phone's own record,
+     * which knows the real times. The last half hour of today is left alone: the record is a
+     * little late, and [sync] follows it live.
+     */
+    fun applyRecorded(context: Context, recorded: StepRecorder.Recorded) {
+        val zone = java.time.ZoneId.systemDefault()
+        val now = System.currentTimeMillis()
+        var changed = false
+        runCatching {
+            val db = SipDatabase.get(context).writableDatabase
+            for (back in 0..1L) {
+                val day = LocalDate.now().minusDays(back)
+                val key = day.toString()
+                val from = dayStart(day, zone)
+                if (recorded.since > from) continue // the record starts part-way through this day
+                val until = minOf(dayStart(day.plusDays(1), zone), now - 30 * 60_000)
+                val untilMin = ((until - from) / 60_000).toInt()
+                if (untilMin < 60) continue
+                val real = recordedHours(recorded.fine, day, zone)
+                val logged = hours(context, key)
+                val done = 0 until (untilMin / 60)
+                val realSum = done.sumOf { real[it] }
+                val loggedSum = done.sumOf { logged[it] }
+                // Nothing recorded, or only a fraction: the record isn't working well here.
+                if (realSum == 0 || realSum * 10 < loggedSum * 6) continue
+                db.inTransaction {
+                    for (h in done) if (real[h] != logged[h]) {
+                        execSQL("INSERT OR REPLACE INTO step_hour (date, hour, steps) VALUES (?, ?, ?)", arrayOf<Any>(key, h, real[h]))
+                        changed = true
+                    }
+                    val old = mutableListOf<Walk>()
+                    query("walk", arrayOf("start_min", "end_min", "steps"), "date = ?", arrayOf(key), null, null, "start_min")
+                        .use { c -> while (c.moveToNext()) old += Walk(c.getInt(0), c.getInt(1), c.getInt(2)) }
+                    val later = old.filter { it.endMin > untilMin }
+                    val found = recordedWalks(recorded.fine, day, zone).filter { w ->
+                        w.endMin <= untilMin && later.none { it.startMin < w.endMin && w.startMin < it.endMin }
+                    }
+                    if (found != old - later.toSet()) {
+                        delete("walk", "date = ? AND end_min <= ?", arrayOf(key, untilMin.toString()))
+                        found.forEach { w ->
+                            insert("walk", null, ContentValues().apply {
+                                put("date", key); put("start_min", w.startMin); put("end_min", w.endMin); put("steps", w.steps)
+                            })
+                        }
+                        changed = true
+                    }
+                }
+            }
+        }
+        if (changed) revision.intValue++
+    }
 
     fun sync(context: Context, state: AppState, now: LocalDateTime = LocalDateTime.now()) = runCatching {
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -149,7 +202,13 @@ object StepLog {
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         if (prefs.getString("walk_date", null) == date) {
             val steps = prefs.getInt("walk_steps", 0)
-            if (steps >= WALK_MIN_STEPS) list += Walk(prefs.getInt("walk_start", 0), prefs.getInt("walk_last", 0), steps)
+            val open = Walk(prefs.getInt("walk_start", 0), prefs.getInt("walk_last", 0), steps)
+            // Its first part may already be saved from the phone's record; show the longer one.
+            val same = list.filter { it.startMin < open.endMin && open.startMin < it.endMin }
+            if (steps >= WALK_MIN_STEPS && same.none { it.steps >= steps }) {
+                list.removeAll(same)
+                list += open
+            }
         }
         return list.sortedBy { it.startMin }
     }

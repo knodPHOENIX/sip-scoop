@@ -12,8 +12,8 @@ android {
         applicationId = "com.sipscoop.app"
         minSdk = 26
         targetSdk = 34
-        versionCode = 25
-        versionName = "2.1.2"
+        versionCode = 26
+        versionName = "3.0.0"
     }
 
     // A fixed personal key, so every new build installs over the old one
@@ -61,4 +61,6 @@ dependencies {
     implementation("androidx.compose.material3:material3")
     implementation("androidx.activity:activity-compose:1.9.2")
     implementation("androidx.core:core-ktx:1.13.1")
+    // The phone's own step record (Recording API). On-device, no Google account needed.
+    implementation("com.google.android.gms:play-services-fitness:21.2.0")
 }

@@ -220,7 +220,7 @@ fun NumberField(
 }
 
 /**
- * A small streak capsule. Gold shoe = step streak; blue bolt = diet streak (water and protein).
+ * A streak: just its icon and number. Gold shoe = step streak; blue bolt = diet streak (water and protein).
  * Tapping it opens that streak's calendar.
  */
 @Composable
@@ -229,11 +229,10 @@ fun StreakBadge(days: Int, steps: Boolean, onClick: () -> Unit = {}) {
     Row(
         modifier = Modifier
             .trackOrigin(origin)
-            .clip(CircleShape)
+            .clip(RoundedCornerShape(12.dp))
             .clickable(onClickLabel = if (steps) "Open step streak calendar" else "Open diet streak calendar", onClick = tap)
-            .glass(CircleShape, tint = if (steps) C.Gold else C.Blue)
-            .heightIn(min = 26.dp)
-            .padding(start = 8.dp, end = 10.dp, top = 3.dp, bottom = 3.dp),
+            .heightIn(min = 44.dp)
+            .padding(horizontal = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(5.dp)
     ) {
@@ -252,7 +251,7 @@ fun StreakBadge(days: Int, steps: Boolean, onClick: () -> Unit = {}) {
                 }
             }
         }
-        Text("$days", style = T.bold(13, if (steps) C.YellowText else C.BlueDark))
+        Text("$days", style = T.bold(15))
     }
 }
 
@@ -315,7 +314,7 @@ fun GreetingHeader(
     Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
+        horizontalArrangement = Arrangement.spacedBy(4.dp)
     ) {
         Column(Modifier.weight(1f)) {
             Text("$text,", style = T.body(14, C.Muted), maxLines = 1)
@@ -475,6 +474,8 @@ fun Popup(
     centered: Boolean = true,
     /** False keeps the pop-up open: no cross, back or tapping outside does nothing. */
     closable: Boolean = true,
+    /** Sits at the bottom of the screen, like a sheet, within reach of the thumb. */
+    atBottom: Boolean = false,
     /** Shown in the corner instead of the cross while [closable] is false. */
     lockedCorner: (@Composable () -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit
@@ -506,11 +507,14 @@ fun Popup(
     ) {
         val view = androidx.compose.ui.platform.LocalView.current
         GlassBlurBehind(amount = p.value.coerceIn(0f, 1f))
+        if (atBottom) androidx.compose.runtime.SideEffect {
+            (view.parent as? androidx.compose.ui.window.DialogWindowProvider)?.window?.setGravity(android.view.Gravity.BOTTOM)
+        }
         var card by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(androidx.compose.ui.geometry.Rect.Zero) }
         androidx.compose.runtime.CompositionLocalProvider(LocalPopupClose provides close) {
         Box(
             Modifier
-                .padding(horizontal = 22.dp, vertical = 24.dp)
+                .padding(horizontal = if (atBottom) 12.dp else 22.dp, vertical = if (atBottom) 12.dp else 24.dp)
                 .widthIn(max = 420.dp)
                 .fillMaxWidth()
                 .wrapContentHeight()

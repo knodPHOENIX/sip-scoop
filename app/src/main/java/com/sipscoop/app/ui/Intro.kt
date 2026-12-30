@@ -56,7 +56,7 @@ object Intro {
     val build = mutableFloatStateOf(0f)
     /** The real rings take over from the animation's rings once they are in place. */
     val handedOver = mutableStateOf(false)
-    /** Where the real rings sit on screen (null in Classic view or before they are laid out). */
+    /** Where the real rings sit on screen (null before they are laid out). */
     val ringBounds = mutableStateOf<Rect?>(null)
 
     fun reset() {
@@ -107,7 +107,7 @@ fun IntroOverlay(state: AppState, stepsOn: Boolean, onDone: () -> Unit) {
     val t = clock.value
     var size by remember { mutableStateOf(IntSize.Zero) }
     val bounds = Intro.ringBounds.value
-    val showRings = state.ringsView && bounds != null
+    val showRings = bounds != null
 
     val colors = listOf(C.Gold, C.Blue, C.Orange)
     val tracks = listOf(C.GoldTrack, C.RingTrackWater, C.RingTrackProtein)

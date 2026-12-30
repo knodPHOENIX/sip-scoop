@@ -19,8 +19,8 @@ import com.sipscoop.app.data.AppState
 import com.sipscoop.app.data.Store
 import com.sipscoop.app.data.addProtein
 import com.sipscoop.app.data.addWater
-import com.sipscoop.app.data.stepsKcal
-import com.sipscoop.app.data.stepsKm
+import com.sipscoop.app.data.kcalOf
+import com.sipscoop.app.data.kmOf
 import java.time.LocalDate
 import java.util.Locale
 
@@ -183,7 +183,7 @@ object WidgetSync {
                 v.setTextViewText(R.id.water_goal, "of ${liters(s.waterGoal)}")
                 v.setTextViewText(R.id.protein_value, "${s.proteinTotal} g")
                 v.setTextViewText(R.id.protein_goal, "of ${s.proteinGoal} g")
-                v.setTextViewText(R.id.steps_km, String.format(Locale.US, "%.1f km", stepsKm(s.steps)))
+                v.setTextViewText(R.id.steps_km, String.format(Locale.US, "%.1f km", s.kmOf(s.steps)))
                 buttons("+$water1", "+$protein1 g")
             }
 
@@ -253,7 +253,7 @@ object WidgetSync {
                 v.setTextViewText(R.id.steps_note, if (left > 0) "${fmt(left)} to go" else "Goal done today")
                 v.setTextViewText(
                     R.id.steps_extra,
-                    String.format(Locale.US, "%.1f km · %s kcal", stepsKm(s.steps), fmt(stepsKcal(s.steps)))
+                    String.format(Locale.US, "%.1f km · %s kcal", s.kmOf(s.steps), fmt(s.kcalOf(s.steps)))
                 )
             }
         }
